@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from . import workflow
 from .db import SessionLocal
 from .models import Event, Project, StageRun, Ticket, is_paused, now
-from .runner import DockerRunner
+from .runner import make_runner
 
 log = logging.getLogger("orchestrator")
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT_RUNS", "2"))
@@ -23,7 +23,7 @@ def _fail(db, run, msg):
     workflow.infra_failure(db, run, msg)  # all failures seen here are infrastructure ones: retried automatically
 
 
-def tick(runner: DockerRunner):
+def tick(runner):
     with SessionLocal() as db:
         for t in db.scalars(select(Ticket).where(Ticket.state == "queued")):
             if not workflow.open_blocker(db, t):
@@ -76,7 +76,7 @@ def tick(runner: DockerRunner):
 
 
 def loop():
-    runner = DockerRunner()
+    runner = make_runner()
     while True:
         try:
             tick(runner)

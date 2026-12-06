@@ -214,7 +214,7 @@ def set_skip_review(tid: int, body: SkipReview, db: Session = Depends(get_db)):
     if body.skip and t.stage == "review" and t.state in ("running", "awaiting_input"):
         for r in db.scalars(select(StageRun).where(StageRun.ticket_id == tid, StageRun.status.in_(["queued", "running", "needs_input"]))):
             if r.container_id:
-                orchestrator.DockerRunner().remove(r.container_id, force=True)
+                orchestrator.make_runner().remove(r.container_id, force=True)
             r.status, r.ended_at = "cancelled", now()
         workflow.enter_stage(db, t, "review")  # skipped -> advances to the next stage
     return ticket_json(t)
@@ -381,7 +381,7 @@ def cancel_ticket(tid: int, db: Session = Depends(get_db)):
         raise HTTPException(404)
     for r in db.scalars(select(StageRun).where(StageRun.ticket_id == tid, StageRun.status.in_(["queued", "running"]))):
         if r.container_id:
-            orchestrator.DockerRunner().remove(r.container_id, force=True)
+            orchestrator.make_runner().remove(r.container_id, force=True)
         r.status, r.ended_at = "cancelled", now()
     t.state = "cancelled"
     return ticket_json(t)

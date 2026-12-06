@@ -4,8 +4,8 @@ metadata:
   name: swefactory-config
   namespace: swefactory
 data:
-  LITELLM_BASE_URL: https://litellm.your-domain.com
-  MODEL_DEFAULT: claude-sonnet
-  MODEL_FAST: claude-haiku
-  MAX_CONCURRENT_RUNS: "2"
+  LITELLM_BASE_URL: https://litellm.stianteien.com
+  MODEL_DEFAULT: qwen4-35b-a3b
+  MODEL_FAST: qwen4-35b-a3b
+  MAX_CONCURRENT_RUNS: "1"
   MAX_TICKET_TOKENS: "5000000"

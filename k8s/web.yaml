@@ -25,6 +25,6 @@ spec:
         - name: ghcr-pull
       containers:
         - name: web
-          image: ghcr.io/OWNER/swefactory-web:latest
+          image: ghcr.io/stianteien/swefactory-web:latest
           ports:
             - containerPort: 80

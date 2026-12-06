@@ -1,5 +1,4 @@
-# The API launches one worker per stage run. In-cluster that needs a Kubernetes Job runner
-# (api/app/runner.py still only has DockerRunner); this RBAC is what that runner needs.
+# The API launches one worker pod per stage run (RUNNER=k8s, see api/app/runner.py); this RBAC is what it needs.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,12 +11,9 @@ metadata:
   name: swefactory-api
   namespace: swefactory
 rules:
-  - apiGroups: ["batch"]
-    resources: ["jobs"]
-    verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list"]
+    verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -64,7 +60,7 @@ spec:
         - name: ghcr-pull
       containers:
         - name: api
-          image: ghcr.io/OWNER/swefactory-api:latest
+          image: ghcr.io/stianteien/swefactory-api:latest
           envFrom:
             - configMapRef: {name: swefactory-config}
           env:
@@ -75,8 +71,10 @@ spec:
             - name: DATABASE_URL
               value: postgresql+psycopg2://factory:$(POSTGRES_PASSWORD)@postgres:5432/factory
             - {name: WORKFLOW_FILE, value: /app/workflow.yaml}
-            - {name: WORKER_IMAGE, value: "ghcr.io/OWNER/swefactory-worker:latest"}
+            - {name: WORKER_IMAGE, value: "ghcr.io/stianteien/swefactory-worker:latest"}
             - {name: WORKER_API_URL, value: "http://api:8000"}
+            - {name: RUNNER, value: k8s}
+            - {name: WORKER_PULL_SECRET, value: ghcr-pull}
           ports:
             - containerPort: 8000
           readinessProbe:

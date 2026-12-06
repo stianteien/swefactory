@@ -1,7 +1,7 @@
 # Kubernetes deploy (namespace `swefactory`)
 
-Images come from GitHub Container Registry (`ghcr.io/OWNER/swefactory-{api,web,worker}`).
-Replace `OWNER` in `kustomization.yaml` and `api.yaml` (`WORKER_IMAGE`).
+Images come from GitHub Container Registry (`ghcr.io/stianteien/swefactory-{api,web,worker}`).
+Owner is set to `stianteien`.
 
 ```sh
 kubectl apply -f k8s/namespace.yaml
@@ -16,9 +16,8 @@ kubectl -n swefactory port-forward svc/web 8080:80
 Corporate CA certs (`certs/*.crt`) are baked into the images at build time, so build them with
 those certs present.
 
-**Not done yet:** `api/app/runner.py` only has `DockerRunner` (needs the Docker socket). Until a
-Kubernetes Job runner is added, the API can't start workers in-cluster. `api.yaml` already has the
-RBAC it will need.
+Workers run as one pod per stage run (`RUNNER=k8s`), created by the API with the RBAC in `api.yaml`.
+They pull `swefactory-worker` using the `ghcr-pull` secret.
 
 ## CI
 

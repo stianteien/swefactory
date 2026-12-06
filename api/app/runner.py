@@ -1,4 +1,4 @@
-"""Starts worker containers. Swap this class for a K8s Job runner later."""
+"""Starts worker containers (Docker) or worker pods (Kubernetes, RUNNER=k8s)."""
 import os
 
 import docker
@@ -51,3 +51,90 @@ class DockerRunner:
             self.client.containers.get(cid).remove(force=force)
         except docker.errors.NotFound:
             pass
+
+
+class K8sRunner:
+    """One bare pod per stage run; the pod name is stored in StageRun.container_id."""
+
+    def __init__(self):
+        from kubernetes import client, config
+
+        config.load_incluster_config()
+        self.k = client
+        self.api = client.CoreV1Api()
+        self.image = os.environ["WORKER_IMAGE"]
+        self.ns = os.environ.get("WORKER_NAMESPACE") or open(
+            "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+        ).read().strip()
+
+    def start(self, run_id: int, token: str, timeout: int, extra_env: dict | None = None) -> str:
+        k = self.k
+        env = {
+            "API_URL": os.environ["WORKER_API_URL"],
+            "RUN_ID": str(run_id),
+            "RUN_TOKEN": token,
+            "ANTHROPIC_BASE_URL": os.environ["LITELLM_BASE_URL"],
+            "ANTHROPIC_AUTH_TOKEN": os.environ["LITELLM_AUTH_TOKEN"],
+            "ANTHROPIC_MODEL": os.environ["MODEL_DEFAULT"],
+            "ANTHROPIC_SMALL_FAST_MODEL": os.environ.get("MODEL_FAST") or os.environ["MODEL_DEFAULT"],
+            **(extra_env or {}),
+        }
+        name = f"swefactory-run-{run_id}"
+        pull = os.environ.get("WORKER_PULL_SECRET")
+        pod = k.V1Pod(
+            metadata=k.V1ObjectMeta(name=name, labels={"swefactory.run": str(run_id)}),
+            spec=k.V1PodSpec(
+                restart_policy="Never",
+                automount_service_account_token=False,
+                image_pull_secrets=[k.V1LocalObjectReference(name=pull)] if pull else None,
+                containers=[
+                    k.V1Container(
+                        name="worker",
+                        image=self.image,
+                        image_pull_policy="Always",
+                        env=[k.V1EnvVar(name=n, value=v) for n, v in env.items()],
+                        resources=k.V1ResourceRequirements(limits={"memory": "2Gi", "cpu": "2"}),
+                    )
+                ],
+            ),
+        )
+        try:
+            self.api.create_namespaced_pod(self.ns, pod)
+        except k.ApiException as e:
+            if e.status != 409:
+                raise
+            self.remove(name, force=True)  # leftover from a previous attempt with the same run id
+            self.api.create_namespaced_pod(self.ns, pod)
+        return name
+
+    def status(self, cid: str) -> str:
+        from kubernetes.client import ApiException
+
+        try:
+            pod = self.api.read_namespaced_pod(cid, self.ns)
+        except ApiException as e:
+            if e.status == 404:
+                return "missing"
+            raise
+        return "running" if pod.status.phase in ("Pending", "Running") else "exited"
+
+    def logs(self, cid: str, tail: int = 30) -> str:
+        from kubernetes.client import ApiException
+
+        try:
+            return self.api.read_namespaced_pod_log(cid, self.ns, tail_lines=tail)
+        except ApiException:
+            return ""
+
+    def remove(self, cid: str, force: bool = False):
+        from kubernetes.client import ApiException
+
+        try:
+            self.api.delete_namespaced_pod(cid, self.ns, grace_period_seconds=0 if force else None)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+
+def make_runner():
+    return K8sRunner() if os.environ.get("RUNNER") == "k8s" else DockerRunner()
