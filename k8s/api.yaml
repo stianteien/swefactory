@@ -1,0 +1,88 @@
+# The API launches one worker per stage run. In-cluster that needs a Kubernetes Job runner
+# (api/app/runner.py still only has DockerRunner); this RBAC is what that runner needs.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: swefactory-api
+  namespace: swefactory
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: swefactory-api
+  namespace: swefactory
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: swefactory-api
+  namespace: swefactory
+subjects:
+  - kind: ServiceAccount
+    name: swefactory-api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: swefactory-api
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: swefactory
+spec:
+  selector: {app: api}
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: swefactory
+spec:
+  replicas: 1          # the orchestrator loop runs in-process; keep a single replica
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      serviceAccountName: swefactory-api
+      imagePullSecrets:
+        - name: ghcr-pull
+      containers:
+        - name: api
+          image: ghcr.io/OWNER/swefactory-api:latest
+          envFrom:
+            - configMapRef: {name: swefactory-config}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: swefactory-env, key: POSTGRES_PASSWORD}}
+            - name: LITELLM_AUTH_TOKEN
+              valueFrom: {secretKeyRef: {name: swefactory-env, key: LITELLM_AUTH_TOKEN}}
+            - name: DATABASE_URL
+              value: postgresql+psycopg2://factory:$(POSTGRES_PASSWORD)@postgres:5432/factory
+            - {name: WORKFLOW_FILE, value: /app/workflow.yaml}
+            - {name: WORKER_IMAGE, value: "ghcr.io/OWNER/swefactory-worker:latest"}
+            - {name: WORKER_API_URL, value: "http://api:8000"}
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            tcpSocket: {port: 8000}
+          volumeMounts:
+            - {name: workflow, mountPath: /app/workflow.yaml, subPath: workflow.yaml, readOnly: true}
+      volumes:
+        - name: workflow
+          configMap: {name: swefactory-workflow}

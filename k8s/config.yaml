@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: swefactory-config
+  namespace: swefactory
+data:
+  LITELLM_BASE_URL: https://litellm.your-domain.com
+  MODEL_DEFAULT: claude-sonnet
+  MODEL_FAST: claude-haiku
+  MAX_CONCURRENT_RUNS: "2"
+  MAX_TICKET_TOKENS: "5000000"

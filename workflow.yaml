@@ -1,0 +1,109 @@
+# Stages run in order. Each worker stage runs one Claude Code container with an agency-agents role.
+#   gate: true            pause for human approval after the stage; Reject re-runs it with your comment
+#   loop_to: <stage>      if the agent answers "changes_requested", send the ticket back to that stage with its findings
+#   reject_to: <stage>    where a human Reject sends the ticket (default: the same stage)
+#   branch / push         check out the ticket branch / commit + push the agent's changes to it
+#   needs_repo            requires TARGET_REPO + GITHUB_TOKEN in .env
+#   kind: pr | merge      built-in non-agent steps (open the PR / human merge gate)
+# Keep instructions and artifacts short: later stages re-read them.
+max_ticket_tokens: 5000000
+idle_timeout_seconds: 300         # a worker silent this long is killed as stalled (override per stage; 0 disables)
+max_auto_retries: 2               # re-runs of a stage after a stall/crash/timeout before the ticket fails
+max_loops: 3                      # rework rounds (review/test -> implement) before it escalates to you
+stages:
+  - name: scope
+    role: product/product-manager.md          # path inside agency-agents
+    label: Product Manager
+    artifact: spec
+    artifact_file: .factory/spec.md
+    gate: true
+    max_turns: 30
+    timeout_seconds: 900
+    instructions: |
+      Write `.factory/spec.md`, max 25 lines, bullets only: goal, in/out of scope, testable acceptance criteria,
+      files likely affected, open risks. Skim the repo only as much as needed. Do NOT modify repository files.
+      Scope to the smallest thing that satisfies the ticket: 2-5 acceptance criteria, no extras, and list
+      anything nice-to-have as out of scope.
+      If the ticket is too ambiguous, return "needs_input" with specific questions.
+
+  - name: plan
+    role: engineering/engineering-software-architect.md
+    label: Software Architect
+    artifact: plan
+    artifact_file: .factory/plan.md
+    gate: true
+    needs_repo: true
+    max_turns: 40
+    timeout_seconds: 1200
+    instructions: |
+      Read `.factory/spec.md`, then write `.factory/plan.md`, max 30 lines, bullets only: approach, ordered steps,
+      files to change, how each acceptance criterion is tested. Do NOT modify repository files.
+      Pick the simplest design that works: fewest files and steps, reuse existing code, no new abstractions or
+      dependencies unless unavoidable. A small ticket gets a 3-5 line plan.
+      Report who implements it in the JSON block as `"implementer": "frontend"`, `"backend"` or `"fullstack"`.
+      If something is missing that you cannot decide, return "needs_input" with specific questions.
+
+  - name: implement
+    role: engineering/engineering-minimal-change-engineer.md      # default when the plan gives no (or an unknown) hint
+    roles_by_hint:
+      frontend: engineering/engineering-frontend-developer.md
+      backend: engineering/engineering-backend-architect.md
+      fullstack: engineering/engineering-minimal-change-engineer.md
+    label: Developer
+    branch: true
+    push: true
+    require_changes: true
+    needs_repo: true
+    max_turns: 120
+    timeout_seconds: 3600
+    instructions: |
+      Implement `.factory/plan.md` to meet `.factory/spec.md`, with the smallest change that works and in the
+      repo's style; no refactors, extras or speculative generality. Run the existing build/lint/tests. Commit; do NOT push or switch branches. Fix every item of
+      review/test feedback given below. If only a human can unblock you, return "needs_input".
+
+  - name: review
+    role: engineering/engineering-code-reviewer.md
+    label: Code Reviewer
+    artifact: review
+    artifact_file: .factory/review.md
+    branch: true
+    needs_repo: true
+    loop_to: implement
+    reject_to: implement
+    max_turns: 50
+    timeout_seconds: 1800
+    instructions: |
+      Run the `/code-review` skill (args "low <base>...HEAD", no --comment, no --fix) on the branch diff; if it is
+      unavailable, review `git diff <base>...HEAD` yourself. Do not edit repository files. Trust its findings
+      after a quick check against the code; do not re-audit everything.
+      Write `.factory/review.md`, max 20 lines: one line per finding as `Blocker|Should-fix: file:line - fix`.
+      Skip nits, and flag over-engineering (code or tests beyond what the spec needs) as Should-fix. "changes_requested" only for a Blocker or a Should-fix that affects correctness; otherwise "done".
+      On a rework round, only check the earlier findings and the new changes.
+
+  - name: test
+    role: testing/testing-test-automation-engineer.md
+    label: Test Engineer
+    artifact: test
+    artifact_file: .factory/test-report.md
+    branch: true
+    push: true
+    needs_repo: true
+    loop_to: implement
+    reject_to: implement
+    idle_timeout_seconds: 600      # test suites can be quiet for a while
+    max_turns: 80
+    timeout_seconds: 2400
+    instructions: |
+      Check the branch against the acceptance criteria in `.factory/spec.md`. Add tests only where coverage is
+      missing (tests only, no production code), run the relevant suite, and write `.factory/test-report.md`,
+      max 15 lines: commands run, pass/fail counts, and for each failure one line with a repro.
+      All pass -> "done". Production defect or missing behaviour -> "changes_requested".
+
+  - name: pr
+    kind: pr
+    label: Pull request
+
+  - name: merge
+    kind: merge
+    label: Merge PR
+    reject_to: implement

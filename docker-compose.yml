@@ -1,0 +1,66 @@
+name: swefactory
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: factory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-factory}
+      POSTGRES_DB: factory
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U factory"]
+      interval: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./api
+      additional_contexts:
+        certs: ./certs
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://factory:${POSTGRES_PASSWORD:-factory}@postgres:5432/factory
+      WORKFLOW_FILE: /app/workflow.yaml
+      WORKER_IMAGE: swefactory-worker:latest
+      WORKER_NETWORK: swefactory_net
+      WORKER_API_URL: http://api:8000
+    volumes:
+      - ./workflow.yaml:/app/workflow.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock   # MVP only: lets the API start worker containers
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build: ./web
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - api
+
+  # Not started by `up`; `docker compose build worker` builds the image the API launches per stage run.
+  worker:
+    build:
+      context: ./worker
+      additional_contexts:
+        certs: ./certs
+      args:
+        AGENCY_REF: dca2ec4dfad654e7e0b355786aa79566ecdeb7d1
+    image: swefactory-worker:latest
+    profiles: ["build"]
+    environment:
+      ANTHROPIC_BASE_URL: ${LITELLM_BASE_URL}
+      ANTHROPIC_AUTH_TOKEN: ${LITELLM_AUTH_TOKEN}
+      ANTHROPIC_MODEL: ${MODEL_DEFAULT}
+      ANTHROPIC_SMALL_FAST_MODEL: ${MODEL_FAST:-${MODEL_DEFAULT}}
+
+volumes:
+  pgdata:
+
+networks:
+  default:
+    name: swefactory_net
