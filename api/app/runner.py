@@ -93,7 +93,8 @@ class K8sRunner:
                         image=self.image,
                         image_pull_policy="Always",
                         env=[k.V1EnvVar(name=n, value=v) for n, v in env.items()],
-                        resources=k.V1ResourceRequirements(limits={"memory": "2Gi", "cpu": "2"}),
+                        # No requests or limits: agents mostly wait on the LLM, and limits alone make Kubernetes
+                        # reserve the full limit per pod, so a few runs fill the cluster.
                     )
                 ],
             ),
