@@ -70,7 +70,13 @@ spec:
               valueFrom: {secretKeyRef: {name: swefactory-env, key: LITELLM_AUTH_TOKEN}}
             - name: DATABASE_URL
               value: postgresql+psycopg2://factory:$(POSTGRES_PASSWORD)@postgres:5432/factory
-            - {name: WORKFLOW_FILE, value: /app/workflow.yaml}
+            - {name: WORKFLOWS_DIR, value: /app/workflows}
+            - {name: S3_ENDPOINT, value: "http://rustfs:9000"}
+            - {name: S3_BUCKET, value: swefactory}
+            - name: S3_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: swefactory-env, key: S3_ACCESS_KEY}}
+            - name: S3_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: swefactory-env, key: S3_SECRET_KEY}}
             - {name: WORKER_IMAGE, value: "ghcr.io/stianteien/swefactory-worker:latest"}
             - {name: WORKER_API_URL, value: "http://api:8000"}
             - {name: RUNNER, value: k8s}
@@ -80,7 +86,7 @@ spec:
           readinessProbe:
             tcpSocket: {port: 8000}
           volumeMounts:
-            - {name: workflow, mountPath: /app/workflow.yaml, subPath: workflow.yaml, readOnly: true}
+            - {name: workflows, mountPath: /app/workflows, readOnly: true}
       volumes:
-        - name: workflow
-          configMap: {name: swefactory-workflow}
+        - name: workflows
+          configMap: {name: swefactory-workflows}

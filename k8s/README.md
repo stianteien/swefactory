@@ -7,7 +7,7 @@ Owner is set to `stianteien`.
 kubectl apply -f k8s/namespace.yaml
 cp k8s/secrets.example.yaml k8s/secrets.yaml   # fill in, never commit
 kubectl apply -f k8s/secrets.yaml
-kubectl -n swefactory create configmap swefactory-workflow --from-file=workflow.yaml \
+kubectl -n swefactory create configmap swefactory-workflows --from-file=workflows/ \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -k k8s/
 kubectl -n swefactory port-forward svc/web 8080:80

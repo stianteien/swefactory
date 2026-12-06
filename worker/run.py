@@ -1,4 +1,6 @@
 """One-shot worker: runs a single stage with Claude Code and reports back to the API."""
+import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -7,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 API = os.environ["API_URL"]
@@ -14,6 +17,9 @@ RUN_ID = os.environ["RUN_ID"]
 TOKEN = os.environ["RUN_TOKEN"]
 AGENCY = "/opt/agency-agents"
 WORKDIR = "/work/repo"
+OUT = f"{WORKDIR}/.factory/out"  # shared workspace: files here travel to the next stage (workflow `workspace: true`)
+MAX_FILE = 50 * 1024 * 1024  # keep in sync with api/app/workspace.py
+MAX_RUN = 200 * 1024 * 1024
 
 
 def call(method, path, body=None):
@@ -25,6 +31,21 @@ def call(method, path, body=None):
     )
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read() or "null")
+
+
+def fetch(path):
+    req = urllib.request.Request(f"{API}{path}", headers={"Authorization": f"Bearer {TOKEN}"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return r.read()
+
+
+def send_file(method, path, data=None):
+    req = urllib.request.Request(
+        f"{API}{path}", data=data, method=method,
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/octet-stream"},
+    )
+    with urllib.request.urlopen(req, timeout=300) as r:
+        r.read()
 
 
 def sh(*cmd, cwd=None, check=True):
@@ -75,6 +96,91 @@ def prepare_repo(ctx):
     return branch, base
 
 
+def pull_workspace(ctx):
+    """Download the ticket's shared files into .factory/out/ (only those matching the stage's `inputs`, if set).
+    Returns {path: sha256} of what was pulled, to tell later what the stage changed or deleted."""
+    os.makedirs(OUT, exist_ok=True)
+    if not ctx.get("workspace"):
+        return {}
+    pats = ctx["stage"].get("inputs")
+    pulled = {}
+    for f in json.loads(fetch(f"/runs/{RUN_ID}/workspace")):
+        if pats and not any(fnmatch.fnmatch(f["path"], p) for p in pats):
+            continue
+        dest = os.path.join(OUT, f["path"])
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as fh:
+            fh.write(fetch(f"/runs/{RUN_ID}/workspace/file?path={urllib.parse.quote(f['path'])}"))
+        pulled[f["path"]] = f["sha256"]
+    return pulled
+
+
+def local_files():
+    """{relative path: absolute path} of regular files in .factory/out/ (symlinks are ignored)."""
+    out = {}
+    for root, _, names in os.walk(OUT):
+        for n in names:
+            full = os.path.join(root, n)
+            if not os.path.islink(full):
+                out[os.path.relpath(full, OUT).replace(os.sep, "/")] = full
+    return out
+
+
+def push_workspace(ctx, pulled):
+    """Upload what the stage added or changed in .factory/out/ and tell the API what it deleted.
+    Returns an error string or None."""
+    if not ctx.get("workspace"):
+        return None
+    changed, total = [], 0
+    local = local_files()
+    for rel, full in sorted(local.items()):
+        size = os.path.getsize(full)
+        if size > MAX_FILE:
+            return f"Workspace file {rel} is over {MAX_FILE // 2**20} MB"
+        with open(full, "rb") as fh:
+            if hashlib.sha256(fh.read()).hexdigest() == pulled.get(rel):
+                continue
+        total += size
+        changed.append((rel, full))
+    if total > MAX_RUN:
+        return f"Workspace changes are over {MAX_RUN // 2**20} MB"
+    for rel, full in changed:
+        with open(full, "rb") as fh:
+            send_file("PUT", f"/runs/{RUN_ID}/workspace/file?path={urllib.parse.quote(rel)}", fh.read())
+    for rel in pulled:
+        if rel not in local:
+            send_file("DELETE", f"/runs/{RUN_ID}/workspace/file?path={urllib.parse.quote(rel)}")
+    return None
+
+
+def note(text):
+    """A visible progress line in the ticket's log (also counts as activity for the stall detector)."""
+    ev = {"type": "assistant", "message": {"id": "setup", "content": [{"type": "text", "text": text}]}}
+    try:
+        call("POST", f"/runs/{RUN_ID}/events", {"lines": [json.dumps(ev)]})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+NETWORK_ERR = re.compile(r"timed out|timeout|Temporary failure|Max retries|Connection|SSL|EAI_AGAIN|ETIMEDOUT|ECONNRESET|Bad Gateway|Service Unavailable|Gateway Time-?out", re.I)
+INSTALLERS = {"pip": ["python3", "-m", "pip", "install", "--quiet"], "npm": ["npm", "install", "--global", "--silent"]}
+
+
+def install_packages(packages):
+    """Install the stage's declared packages (user-level, no root) before the agent starts."""
+    for mgr, specs in packages.items():
+        if not specs:
+            continue
+        note(f"Installing {mgr} packages: {', '.join(specs)}")
+        try:
+            r = subprocess.run([*INSTALLERS[mgr], *specs], capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            report("failed", f"Installing {mgr} packages timed out: {', '.join(specs)}", retryable=True)
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout).strip()[-600:]
+            report("failed", f"Installing {mgr} packages failed ({', '.join(specs)}): {err}", retryable=bool(NETWORK_ERR.search(err)))
+
+
 def commit_and_push(ctx, branch, base):
     """Commit whatever the agent left uncommitted and push the ticket branch. Returns an error string or None."""
     stage = ctx["stage"]
@@ -93,25 +199,55 @@ def commit_and_push(ctx, branch, base):
     return None
 
 
+SOFTWARE_PROMPT = (
+    "You are working as one role in an automated software delivery pipeline. "
+    "You run non-interactively: never wait for a reply. Stay strictly within the current stage. "
+    "Be terse: no preamble, no recap of the task, no restating files you read; write short bullet artifacts. "
+    "Prefer the simplest solution that meets the ticket: no extra features, abstractions, config, "
+    "or future-proofing, and reuse what the repo already has."
+)
+
+
+def environment_prompt(packages):
+    text = (
+        "## Environment\nYou have no root access. If the task needs a library or tool that is missing, install it "
+        "yourself: `pip install <pkg>` (user-level, already configured) or `npm install -g <pkg>`. Prefer the "
+        "standard library and what is already installed, install only what you need, and list what you "
+        "installed in your artifact. Already available: `pandoc` and LibreOffice "
+        "(`soffice --headless --convert-to pdf|docx|xlsx <file>`)."
+    )
+    done = "; ".join(f"{m}: {', '.join(s)}" for m, s in packages.items() if s)
+    return text + (f"\n\nAlready installed for this stage: {done}." if done else "")
+
+
+def workspace_prompt(stage, files):
+    text = (
+        "## Workspace\nFiles shared between stages live in `.factory/out/`. Put every deliverable there, edit "
+        "files in place when revising, and delete files that should no longer exist. Everything outside "
+        "`.factory/out/` and your artifact file is discarded when this stage ends. The artifact is a short "
+        "handoff note for the next stage: do not paste file contents into it."
+    )
+    text += "\n\nFiles there now: " + (", ".join(f"`{f}`" for f in sorted(files)) if files else "none yet.")
+    if stage.get("outputs"):
+        text += "\n\nThis stage must write: " + ", ".join(f"`.factory/out/{o}`" for o in stage["outputs"])
+    return text
+
+
 def build_prompts(ctx, branch, base):
     stage, ticket = ctx["stage"], ctx["ticket"]
     with open(f"{AGENCY}/{stage['role']}") as f:
         role = f.read()
     role = re.sub(r"\A---\n.*?\n---\n", "", role, flags=re.S)  # drop frontmatter
-    system = (
-        role
-        + "\n\n---\nYou are working as one role in an automated software delivery pipeline. "
-        "You run non-interactively: never wait for a reply. Stay strictly within the current stage. "
-        "Be terse: no preamble, no recap of the task, no restating files you read; write short bullet artifacts. "
-        "Prefer the simplest solution that meets the ticket: no extra features, abstractions, config, "
-        "or future-proofing, and reuse what the repo already has."
-    )
+    system = role + "\n\n---\n" + (ctx.get("system_prompt") or SOFTWARE_PROMPT)
     parts = [
         f"# Ticket #{ticket['id']}: {ticket['title']}\n\n{ticket['description']}",
         f"## Current stage: {stage['name']}\n\n{stage['instructions']}",
     ]
     if stage.get("branch"):
         parts.append(f"## Git\nYou are on branch `{branch}`; its base is `{base}` (use `git diff {base}...HEAD`).")
+    parts.append(environment_prompt(ctx.get("packages") or {}))
+    if ctx.get("workspace"):
+        parts.append(workspace_prompt(stage, local_files()))
     if ctx["artifacts"]:
         parts.append("## Earlier artifacts (read from .factory/)\n" + ", ".join(f".factory/{k}.md" for k in ctx["artifacts"]))
     if ctx.get("decisions"):
@@ -129,7 +265,8 @@ def build_prompts(ctx, branch, base):
     if ctx["feedback"]:
         parts.append("## Feedback to address\n\n" + ctx["feedback"])
     statuses = '"done" | "needs_input" | "failed"' + (' | "changes_requested"' if stage.get("loop_to") else "")
-    extra = ', "implementer": "frontend" | "backend" | "fullstack"' if stage["name"] == "plan" else ""
+    hints = " | ".join(f'"{h}"' for h in ((ctx.get("hints") or ["frontend", "backend", "fullstack"])))
+    extra = f', "implementer": {hints}' if stage.get("reports_implementer") else ""
     parts.append(
         "## Output contract\nEnd your final message with exactly one fenced JSON block (valid JSON, double quotes):\n"
         f'```json\n{{"status": {statuses}, "summary": "1-2 sentence summary", '
@@ -165,6 +302,8 @@ def main():
     ctx = call("GET", f"/runs/{RUN_ID}/context")
     stage = ctx["stage"]
     branch, base = prepare_repo(ctx)
+    pulled = pull_workspace(ctx)
+    install_packages(ctx.get("packages") or {})
     system, prompt = build_prompts(ctx, branch, base)
 
     cmd = [
@@ -252,6 +391,16 @@ def main():
             artifact = open(path).read()
         elif status == "done":
             report("failed", f"Stage finished but {stage['artifact_file']} was not written", tokens=tokens, active_ms=active_ms)
+
+    if status == "done":
+        missing = [o for o in stage.get("outputs") or [] if o not in local_files()]
+        if missing:
+            report("failed", f"Stage finished but did not write: {', '.join(missing)}", tokens=tokens, active_ms=active_ms)
+
+    if status != "failed":  # a failed stage leaves the workspace as the next attempt found it
+        err = push_workspace(ctx, pulled)
+        if err:
+            report("failed", err, tokens=tokens, active_ms=active_ms)
 
     if stage.get("push") and status in ("done", "changes_requested"):
         err = commit_and_push(ctx, branch, base)

@@ -1,15 +1,17 @@
+import anyio.from_thread
 import asyncio
 import logging
 import json
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import github, orchestrator, workflow
+from . import github, orchestrator, storage, workflow, workspace
 from .db import SessionLocal, init_db
 from .models import Artifact, Event, Gate, Project, Setting, StageRun, Ticket, is_paused, now
 
@@ -17,6 +19,7 @@ from .models import Artifact, Event, Gate, Project, Setting, StageRun, Ticket, i
 @asynccontextmanager
 async def lifespan(_):
     init_db()
+    storage.ensure_ready()
     orchestrator.start()  # also reconciles runs left "running" by a previous API process
     yield
 
@@ -43,12 +46,20 @@ def latest_artifacts(db: Session, ticket_id: int) -> dict[str, str]:
 
 def project_json(p: Project, ticket_count: int = 0):
     hint = f"…{p.token[-4:]}" if p.token else ""
-    return {**ser(p, "id", "name", "repo", "default_branch", "created_at"), "token_hint": hint, "tickets": ticket_count}
+    return {**ser(p, "id", "name", "repo", "default_branch", "created_at", "workflow"), "token_hint": hint, "tickets": ticket_count}
 
 
 def ticket_json(t: Ticket):
     return ser(t, "project_id", "id", "title", "description", "stage", "state", "error", "tokens", "active_ms", "created_at",
                "branch", "pr_number", "pr_url", "loops", "implementer", "blocked_by", "rush", "skip_review")
+
+
+def attach_files(db: Session, t: Ticket, out: dict) -> dict:
+    """Workspace listing for workflows whose stages share files."""
+    w = workflow.of_ticket(db, t)
+    out["workspace"] = w.workspace
+    out["files"] = workspace.listing(db, t.id) if w.workspace else []
+    return out
 
 
 def blocker_json(db: Session, t: Ticket):
@@ -59,8 +70,9 @@ def blocker_json(db: Session, t: Ticket):
 # ---------- UI-facing ----------
 class NewProject(BaseModel):
     name: str = ""
-    repo: str
-    token: str
+    repo: str = ""  # required when the workflow works on a repository
+    token: str = ""
+    workflow: str = workflow.DEFAULT
 
 
 class ProjectUpdate(BaseModel):
@@ -76,16 +88,24 @@ def list_projects(db: Session = Depends(get_db)):
 
 @app.post("/projects")
 def create_project(body: NewProject, db: Session = Depends(get_db)):
-    try:
-        repo = github.parse_repo(body.repo)
-        info = github.validate(repo, body.token.strip())
-    except github.GitHubError as e:
-        logging.getLogger("projects").warning("project validation failed for %s: %s", body.repo, e)
-        raise HTTPException(400, str(e))
-    if db.scalar(select(Project).where(func.lower(Project.repo) == info["full_name"].lower())):
-        raise HTTPException(409, f"A project for {info['full_name']} already exists")
-    p = Project(name=body.name.strip() or info["full_name"].split("/")[1], repo=info["full_name"],
-                token=body.token.strip(), default_branch=info["default_branch"])
+    w = workflow.WORKFLOWS.get(body.workflow)
+    if not w:
+        raise HTTPException(422, f"Unknown workflow '{body.workflow}'")
+    repo, token, info = None, None, None
+    if body.repo.strip() or w.uses_repo:
+        try:
+            repo = github.parse_repo(body.repo)
+            info = github.validate(repo, body.token.strip())
+        except github.GitHubError as e:
+            logging.getLogger("projects").warning("project validation failed for %s: %s", body.repo, e)
+            raise HTTPException(400, str(e))
+        if db.scalar(select(Project).where(func.lower(Project.repo) == info["full_name"].lower())):
+            raise HTTPException(409, f"A project for {info['full_name']} already exists")
+        repo, token = info["full_name"], body.token.strip()
+    elif not body.name.strip():
+        raise HTTPException(422, "A project without a repository needs a name")
+    p = Project(name=body.name.strip() or repo.split("/")[1], repo=repo, token=token, workflow=w.name,
+                default_branch=info["default_branch"] if info else "main")
     db.add(p)
     db.flush()
     return project_json(p)
@@ -97,6 +117,8 @@ def update_project(pid: int, body: ProjectUpdate, db: Session = Depends(get_db))
     if not p:
         raise HTTPException(404)
     if body.token and body.token.strip():
+        if not p.repo:
+            raise HTTPException(422, "This project has no repository")
         try:
             info = github.validate(p.repo, body.token.strip())
         except github.GitHubError as e:
@@ -142,8 +164,8 @@ def set_paused(body: PauseBody, db: Session = Depends(get_db)):
     return {"paused": body.paused}
 
 
-@app.get("/workflow")
-def get_workflow():
+@app.get("/workflows")
+def get_workflows():
     def label(s):  # fallback: "engineering/engineering-backend-architect.md" -> "Backend Architect"
         if not s.get("role"):
             return s.get("label") or s["name"].title()
@@ -152,9 +174,13 @@ def get_workflow():
         return s.get("label") or stem.removeprefix(div + "-").replace("-", " ").title()
 
     return [
-        {"name": s["name"], "kind": s.get("kind", "worker"), "role": s.get("role", ""), "label": label(s),
-         "gate": bool(s.get("gate"))}
-        for s in workflow.STAGES
+        {"name": w.name, "label": w.label, "uses_repo": w.uses_repo, "workspace": w.workspace,
+         "stages": [
+             {"name": s["name"], "kind": s.get("kind", "worker"), "role": s.get("role", ""), "label": label(s),
+              "gate": bool(s.get("gate")), "artifact": s.get("artifact", "")}
+             for s in w.stages
+         ]}
+        for w in workflow.WORKFLOWS.values()
     ]
 
 
@@ -227,6 +253,7 @@ def delete_backlog_ticket(tid: int, db: Session = Depends(get_db)):
         raise HTTPException(409, "Only backlog tickets can be deleted")
     for d in db.scalars(select(Ticket).where(Ticket.blocked_by == tid)):
         d.blocked_by = None
+    workspace.purge(db, tid)
     db.flush()
     db.delete(t)
     return {"ok": True}
@@ -271,9 +298,11 @@ def live_tokens(db: Session, run_id: int) -> int:
 
 def attention_for(t: Ticket, db: Session) -> str:
     if t.state == "awaiting_gate":
-        cfg = workflow.BY_NAME[t.stage]
+        cfg = workflow.of_ticket(db, t).by_name[t.stage]
         if cfg.get("kind") == "merge":
             return "Review the PR, then merge or send back"
+        if cfg.get("kind") == "deliver":
+            return "Review the deliverables, then accept or send back"
         if not cfg.get("gate"):
             return f"Rework limit hit at {t.stage}: decide how to proceed"
         return f"Approve or reject the {t.stage}"
@@ -291,6 +320,7 @@ def list_tickets(db: Session = Depends(get_db)):
         run = db.scalar(select(StageRun).where(StageRun.ticket_id == t.id).order_by(StageRun.id.desc()))
         out.append({
             **ticket_json(t),
+            "workflow": workflow.of_ticket(db, t).name,
             "blocker": blocker_json(db, t) if t.state in ("backlog", "queued") else None,
             "attention": attention_for(t, db),
             "activity": last_activity(db, t.id) if t.state == "running" else "",
@@ -309,8 +339,9 @@ def get_ticket(tid: int, db: Session = Depends(get_db)):
         raise HTTPException(404)
     runs = db.scalars(select(StageRun).where(StageRun.ticket_id == tid).order_by(StageRun.id)).all()
     gate = db.scalar(select(Gate).where(Gate.ticket_id == tid, Gate.status == "pending"))
-    return {
+    return attach_files(db, t, {
         **ticket_json(t),
+        "workflow": workflow.of_ticket(db, t).name,
         "blocker": blocker_json(db, t) if t.state in ("backlog", "queued") else None,
         "runs": [
             {**ser(r, "id", "stage", "role", "attempt", "status", "summary", "tokens", "active_ms", "started_at", "ended_at"),
@@ -319,7 +350,89 @@ def get_ticket(tid: int, db: Session = Depends(get_db)):
         ],
         "artifacts": latest_artifacts(db, tid),
         "gate": ser(gate, "id", "stage", "note") if gate else None,
-    }
+    })
+
+
+def _file_or_404(db: Session, tid: int, path: str):
+    try:
+        f = workspace.read(db, tid, workspace.clean_path(path))
+    except workspace.WorkspaceError as e:
+        raise HTTPException(422, str(e))
+    if not f:
+        raise HTTPException(404, "No such file")
+    return f
+
+
+def _file_response(f, path: str, inline: bool):
+    """Agent-produced files are never served as HTML: text previews are text/plain, everything else a download."""
+    headers = {"X-Content-Type-Options": "nosniff", "Content-Length": str(f.size)}
+    if inline:
+        return StreamingResponse(workspace.stream(f), media_type="text/plain; charset=utf-8", headers=headers)
+    headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(path.rsplit('/', 1)[-1])}"
+    return StreamingResponse(workspace.stream(f), media_type="application/octet-stream", headers=headers)
+
+
+@app.get("/tickets/{tid}/files/download")
+def download_file(tid: int, path: str, inline: bool = False, db: Session = Depends(get_db)):
+    return _file_response(_file_or_404(db, tid, path), path, inline)
+
+
+@app.get("/tickets/{tid}/bundle")
+def download_bundle(tid: int, db: Session = Depends(get_db)):
+    if not db.get(Ticket, tid):
+        raise HTTPException(404)
+    tmp, size = workspace.bundle(db, tid)
+
+    def chunks():
+        with tmp:
+            while chunk := tmp.read(1 << 20):
+                yield chunk
+    return StreamingResponse(chunks(), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="ticket-{tid}.zip"', "Content-Length": str(size)})
+
+
+def read_body(request: Request, limit: int) -> bytes:
+    """Raw request body (the file itself, no multipart), refused early when it is over `limit`."""
+    n = request.headers.get("content-length", "")
+    if n.isdigit() and int(n) > limit:
+        raise HTTPException(413, f"Over {limit // 2**20} MB")
+    data = anyio.from_thread.run(request.body)
+    if len(data) > limit:
+        raise HTTPException(413, f"Over {limit // 2**20} MB")
+    return data
+
+
+def _owner_workspace(db: Session, tid: int) -> Ticket:
+    t = db.get(Ticket, tid)
+    if not t:
+        raise HTTPException(404)
+    if not workflow.of_ticket(db, t).workspace:
+        raise HTTPException(409, "This project type has no file workspace")
+    if t.state in ("done", "cancelled"):
+        raise HTTPException(409, "Ticket is already finished")
+    return t
+
+
+@app.put("/tickets/{tid}/files/upload")
+def upload_file(tid: int, path: str, request: Request, db: Session = Depends(get_db)):
+    """The ticket owner adds (or replaces) an input file; the next stage that starts will see it."""
+    _owner_workspace(db, tid)
+    data = read_body(request, workspace.MAX_FILE)
+    try:
+        workspace.put(db, tid, None, path, data)
+    except workspace.WorkspaceError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True}
+
+
+@app.delete("/tickets/{tid}/files")
+def remove_file(tid: int, path: str, db: Session = Depends(get_db)):
+    _owner_workspace(db, tid)
+    try:
+        workspace.delete(db, tid, None, path)
+    except workspace.WorkspaceError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True}
 
 
 class Decision(BaseModel):
@@ -439,10 +552,15 @@ def human_decisions(db: Session, ticket_id: int) -> str:
 @app.get("/runs/{rid}/context")
 def run_context(run: StageRun = Depends(worker_run), db: Session = Depends(get_db)):
     t = db.get(Ticket, run.ticket_id)
-    cfg = workflow.BY_NAME[run.stage]
+    w = workflow.of_ticket(db, t)
+    cfg = w.by_name[run.stage]
     return {
         "ticket": ser(t, "id", "title", "description"),
-        "stage": {**cfg, "role": run.role or cfg.get("role", ""), "idle_timeout_seconds": workflow.idle_timeout(cfg)},
+        "stage": {**cfg, "role": run.role or cfg.get("role", ""), "idle_timeout_seconds": w.idle_timeout(cfg)},
+        "workspace": w.workspace,
+        "packages": w.packages(cfg),
+        "system_prompt": w.system_prompt,
+        "hints": next((list(x["roles_by_hint"]) for x in w.stages if x.get("roles_by_hint")), []),
         "branch": t.branch,
         "loops": t.loops,
         "rush": t.rush,
@@ -450,6 +568,40 @@ def run_context(run: StageRun = Depends(worker_run), db: Session = Depends(get_d
         "feedback": run.feedback,
         "decisions": human_decisions(db, t.id),
     }
+
+
+@app.get("/runs/{rid}/workspace")
+def run_workspace(run: StageRun = Depends(worker_run), db: Session = Depends(get_db)):
+    return [{k: f[k] for k in ("path", "size", "sha256")} for f in workspace.listing(db, run.ticket_id)]
+
+
+@app.get("/runs/{rid}/workspace/file")
+def run_workspace_file(path: str, run: StageRun = Depends(worker_run), db: Session = Depends(get_db)):
+    f = _file_or_404(db, run.ticket_id, path)
+    return StreamingResponse(workspace.stream(f), media_type="application/octet-stream", headers={"Content-Length": str(f.size)})
+
+
+@app.put("/runs/{rid}/workspace/file")
+def put_workspace_file(path: str, request: Request, run: StageRun = Depends(worker_run), db: Session = Depends(get_db)):
+    if run.status != "running":
+        raise HTTPException(409, f"Run is {run.status}")
+    data = read_body(request, workspace.MAX_FILE)
+    try:
+        workspace.put(db, run.ticket_id, run, path, data)
+    except workspace.WorkspaceError as e:
+        raise HTTPException(413, str(e))
+    return {"ok": True}
+
+
+@app.delete("/runs/{rid}/workspace/file")
+def delete_workspace_file(path: str, run: StageRun = Depends(worker_run), db: Session = Depends(get_db)):
+    if run.status != "running":
+        raise HTTPException(409, f"Run is {run.status}")
+    try:
+        workspace.delete(db, run.ticket_id, run, path)
+    except workspace.WorkspaceError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True}
 
 
 class EventBatch(BaseModel):

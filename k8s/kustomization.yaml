@@ -5,6 +5,7 @@ resources:
   - namespace.yaml
   - config.yaml
   - postgres.yaml
+  - rustfs.yaml
   - api.yaml
   - web.yaml
 # Set the real GitHub owner/tag here instead of editing the manifests, e.g.:

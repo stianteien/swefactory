@@ -30,14 +30,15 @@ def tick(runner):
                 workflow.start_ticket(db, t)
         running = db.scalars(select(StageRun).where(StageRun.status == "running")).all()
         for run in running:
-            cfg = workflow.BY_NAME[run.stage]
+            w = workflow.of_ticket(db, db.get(Ticket, run.ticket_id))
+            cfg = w.by_name[run.stage]
             state = runner.status(run.container_id) if run.container_id else "missing"
             if state == "running":
                 if now() - run.started_at > timedelta(seconds=cfg.get("timeout_seconds", 1800)):
                     runner.remove(run.container_id, force=True)
                     _fail(db, run, "Timed out")
                     continue
-                idle = workflow.idle_timeout(cfg)
+                idle = w.idle_timeout(cfg)
                 last = db.scalar(select(func.max(Event.ts)).where(Event.run_id == run.id)) or run.started_at
                 if idle and now() - max(last, run.started_at) > timedelta(seconds=idle + STALL_MARGIN):
                     runner.remove(run.container_id, force=True)
@@ -62,11 +63,13 @@ def tick(runner):
                 select(StageRun).where(StageRun.status == "queued").order_by(StageRun.id).limit(free)
             ).all()
             for run in queued:
-                cfg = workflow.BY_NAME[run.stage]
                 try:
                     t = db.get(Ticket, run.ticket_id)
+                    cfg = workflow.of_ticket(db, t).by_name[run.stage]
                     p = db.get(Project, t.project_id) if t.project_id else None
-                    env = {"TARGET_REPO": p.repo, "GITHUB_TOKEN": p.token} if p else {}
+                    # The GitHub token only goes to stages that work on the repo: agents may install third-party packages
+                    wants_repo = workflow.of_ticket(db, t).uses_repo or cfg.get("needs_repo")
+                    env = {"TARGET_REPO": p.repo, "GITHUB_TOKEN": p.token} if wants_repo and p and p.repo and p.token else {}
                     run.container_id = runner.start(run.id, run.token, cfg.get("timeout_seconds", 1800), env)
                     run.status, run.started_at = "running", now()
                 except Exception as e:  # noqa: BLE001

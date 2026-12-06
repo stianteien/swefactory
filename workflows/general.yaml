@@ -1,0 +1,83 @@
+# General-purpose flow: no repository. Stages hand work over through the workspace (`.factory/out/`):
+# every file a stage leaves there is stored by the API and handed to the next stage.
+# Artifacts (.factory/*.md) stay short handoff notes; the real work product lives in the workspace.
+# See software.yaml for the stage options.
+label: General
+workspace: true
+max_ticket_tokens: 5000000
+idle_timeout_seconds: 300
+max_auto_retries: 2
+max_loops: 3
+# packages:                       # installed before every stage; a stage can add its own `packages:`
+#   pip: [pandas, openpyxl, python-docx]
+#   npm: [docx]
+# Agents can also install what they need themselves (no root); declare packages to make that deterministic.
+system_prompt: |
+  You are working as one role in an automated, multi-stage work pipeline. You run non-interactively: never
+  wait for a reply. Stay strictly within the current stage. Be terse: no preamble, no recap of the task, no
+  restating files you read. Do what the ticket asks and no more: no extras, no padding. Use web search or
+  fetch tools if you have them, and say when a claim is unverified.
+stages:
+  - name: brief
+    role: product/product-manager.md
+    label: Product Manager
+    artifact: brief
+    artifact_file: .factory/brief.md
+    gate: true
+    reports_implementer: true
+    max_turns: 30
+    timeout_seconds: 900
+    instructions: |
+      Write `.factory/brief.md`, max 25 lines, bullets only: objective, audience, the deliverables (file names
+      in `.factory/out/`), 2-5 testable acceptance criteria, constraints, and anything out of scope.
+      Report who should produce the deliverables in the JSON block as `"implementer": "writing"`, `"analysis"`
+      or `"documents"`. If the ticket is too ambiguous, return "needs_input" with specific questions.
+
+  - name: research
+    role: product/product-trend-researcher.md
+    label: Researcher
+    artifact: research
+    artifact_file: .factory/research.md
+    max_turns: 60
+    timeout_seconds: 1800
+    instructions: |
+      Gather what the brief needs. Save the detail (sources, data, quotes) as files in `.factory/out/`, for
+      example `.factory/out/research.md`. Write `.factory/research.md` as a handoff note, max 15 lines: key
+      findings, what is in each file, gaps and unverified claims. Do not write the deliverable itself.
+
+  - name: produce
+    role: specialized/specialized-document-generator.md       # default when the brief gives no (or an unknown) hint
+    roles_by_hint:
+      writing: marketing/marketing-content-creator.md
+      analysis: support/support-analytics-reporter.md
+      documents: specialized/specialized-document-generator.md
+    label: Producer
+    artifact: draft
+    artifact_file: .factory/draft.md
+    max_turns: 100
+    timeout_seconds: 3600
+    instructions: |
+      Produce the deliverables named in `.factory/brief.md` into `.factory/out/`, using the research files
+      there. Revise files in place; delete files that should no longer exist. Fix every item of review feedback
+      given below. Write `.factory/draft.md` as a handoff note, max 10 lines: what each file contains and any
+      assumptions. If only a human can unblock you, return "needs_input".
+
+  - name: review
+    role: testing/testing-reality-checker.md
+    label: Reviewer
+    artifact: review
+    artifact_file: .factory/review.md
+    loop_to: produce
+    reject_to: produce
+    max_turns: 40
+    timeout_seconds: 1200
+    instructions: |
+      Check the files in `.factory/out/` against the acceptance criteria in `.factory/brief.md`. Do not edit
+      them. Write `.factory/review.md`, max 15 lines: one line per finding as `Blocker|Should-fix: file - fix`.
+      Skip nits. "changes_requested" only for a Blocker or a Should-fix that affects correctness or a missing
+      criterion; otherwise "done". On a rework round, only check the earlier findings and the new changes.
+
+  - name: deliver
+    kind: deliver
+    label: Deliver
+    reject_to: produce

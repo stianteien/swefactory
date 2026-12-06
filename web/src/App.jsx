@@ -9,10 +9,12 @@ const STATE_LABEL = {
   running: "Agent working",
   awaiting_gate: "Awaiting your approval",
   awaiting_input: "Needs your input",
-  done: "Merged",
+  done: "Done",
   failed: "Failed",
   cancelled: "Cancelled",
 };
+
+const stagesFor = (workflows, name) => (workflows || []).find((w) => w.name === name)?.stages || [];
 
 function usePoll(fn, deps, ms = 3000) {
   const [data, setData] = useState(null);
@@ -72,7 +74,62 @@ function LiveLog({ id }) {
   return <pre className="log">{lines.join("\n\n") || "No agent output yet."}</pre>;
 }
 
-const ART_TITLE = { spec: "Scope / spec", plan: "Implementation plan", test: "Test report", review: "Code review", qa: "QA verdict" };
+const ART_TITLE = {
+  spec: "Scope / spec", plan: "Implementation plan", test: "Test report", review: "Review",
+  brief: "Brief", research: "Research notes", draft: "Draft notes", qa: "QA verdict",
+};
+
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+const TEXT_EXT = /\.(md|markdown|txt|csv|tsv|json|ya?ml|html?|xml|log|py|js|ts|sql)$/i;
+const fileUrl = (id, path, inline) => `/api/tickets/${id}/files/download?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`;
+
+function FileRow({ id, f, onRemove }) {
+  const [text, setText] = useState(null);
+  const canView = TEXT_EXT.test(f.path) && f.size <= 200000;
+  const toggle = () => (text === null ? fetch(fileUrl(id, f.path, true)).then((r) => r.text()).then(setText) : setText(null));
+  return (
+    <>
+      <tr>
+        <td><code>{f.path}</code></td>
+        <td className="muted">{fmtSize(f.size)} · {f.stage === "upload" ? "uploaded by you" : f.stage}</td>
+        <td>
+          {canView && <button onClick={toggle}>{text === null ? "View" : "Hide"}</button>} <a href={fileUrl(id, f.path)}>Download</a>
+          {onRemove && <> <button className="no" onClick={() => window.confirm(`Remove ${f.path}?`) && onRemove(f.path)}>Remove</button></>}
+        </td>
+      </tr>
+      {text !== null && <tr><td colSpan={3}>{/\.md|\.markdown/i.test(f.path) ? <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown></div> : <pre className="doc">{text}</pre>}</td></tr>}
+    </>
+  );
+}
+
+function FilesPanel({ t, refresh }) {
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!t.workspace) return null;
+  const open = !["done", "cancelled"].includes(t.state);
+  const pick = async (e) => {
+    const files = [...e.target.files];
+    e.target.value = "";
+    setBusy(true); setErr("");
+    try { for (const f of files) await api.upload(t.id, f); } catch (x) { setErr(x.message); }
+    setBusy(false); refresh();
+  };
+  if (!t.files.length && !open) return null;
+  return (
+    <div className="panel">
+      <div className="doc-head">
+        <h3>Files ({t.files.length})</h3>
+        <span>
+          {open && <label className="upload">{busy ? "Uploading…" : "＋ Upload files"}<input type="file" multiple hidden disabled={busy} onChange={pick} /></label>}
+          {t.files.length > 0 && <> <a href={`/api/tickets/${t.id}/bundle`}>Download all (.zip)</a></>}
+        </span>
+      </div>
+      {open && !t.files.length && <p className="muted">Upload input files (documents, data) for the agents to work from. Stages that start afterwards see them.</p>}
+      {err && <pre className="error">{err}</pre>}
+      <table><tbody>{t.files.map((f) => <FileRow key={f.path} id={t.id} f={f} onRemove={open ? (p) => api.removeFile(t.id, p).then(refresh).catch((x) => setErr(x.message)) : null} />)}</tbody></table>
+    </div>
+  );
+}
 
 function MarkdownDoc({ title, text, open: openInit = true }) {
   const [open, setOpen] = useState(openInit);
@@ -119,12 +176,13 @@ function Gate({ t, stages, refresh }) {
   const [err, setErr] = useState("");
   const cfg = stages.find((s) => s.name === t.gate.stage) || {};
   const merge = cfg.kind === "merge";
-  const escalation = !merge && !cfg.gate;
+  const deliver = cfg.kind === "deliver";
+  const escalation = !merge && !deliver && !cfg.gate;
   const decide = (d) =>
     api.decide(t.id, t.gate.id, d, comment).then(() => { setComment(""); setErr(""); refresh(); }).catch((e) => setErr(e.message));
-  const title = merge ? "Review the pull request and merge" : escalation ? "Rework limit reached — your call" : `Review the ${t.gate.stage} and decide`;
-  const approve = merge ? "Merge PR (squash)" : escalation ? "Accept as is & continue" : "Approve";
-  const reject = merge || escalation ? "Send back to developer" : `Reject & redo ${t.gate.stage}`;
+  const title = merge ? "Review the pull request and merge" : deliver ? "Review the deliverables and accept" : escalation ? "Rework limit reached — your call" : `Review the ${t.gate.stage} and decide`;
+  const approve = merge ? "Merge PR (squash)" : deliver ? "Accept deliverables" : escalation ? "Accept as is & continue" : "Approve";
+  const reject = deliver ? "Send back for rework" : merge || escalation ? "Send back to developer" : `Reject & redo ${t.gate.stage}`;
   return (
     <div className="panel gate">
       <h3>{title}</h3>
@@ -153,9 +211,10 @@ function Input({ run, stages, refresh }) {
   );
 }
 
-function Detail({ id, stages }) {
+function Detail({ id, workflows }) {
   const [t, refresh] = usePoll(() => api.ticket(id), [id], 2000);
   if (!t) return <p>Loading…</p>;
+  const stages = stagesFor(workflows, t.workflow);
   const waiting = t.runs.find((r) => r.status === "needs_input");
   const steps = stepsOf(stages);
   const roleOf = (r) => (stages.find((s) => s.name === r.stage) || {}).label || r.stage;
@@ -193,6 +252,7 @@ function Detail({ id, stages }) {
       </div>
       {t.state === "awaiting_gate" && t.gate && <Gate t={t} stages={stages} refresh={refresh} />}
       {t.state === "awaiting_input" && waiting && <Input run={waiting} stages={stages} refresh={refresh} />}
+      <FilesPanel t={t} refresh={refresh} />
       {Object.keys(ART_TITLE).filter((k) => t.artifacts[k]).map((k) => (
         <MarkdownDoc key={k} title={ART_TITLE[k]} text={t.artifacts[k]}
           open={k === Object.keys(ART_TITLE).filter((x) => t.artifacts[x]).pop() || (gateStage && ART_TITLE[k] && stages.find((s) => s.name === gateStage)?.artifact === k)} />
@@ -217,7 +277,7 @@ function elapsed(since) {
 function stepsOf(stages) {
   const steps = [];
   stages.forEach((s) => {
-    if (s.kind === "merge") steps.push({ key: `${s.name}:gate`, kind: "gate", label: s.label, stage: s });
+    if (s.kind === "merge" || s.kind === "deliver") steps.push({ key: `${s.name}:gate`, kind: "gate", label: s.label, stage: s });
     else if (s.kind === "worker") {
       steps.push({ key: s.name, kind: "agent", label: s.name === "qa" ? "QA" : s.name[0].toUpperCase() + s.name.slice(1), stage: s });
       if (s.gate) steps.push({ key: `${s.name}:gate`, kind: "gate", label: "Approve", stage: s });
@@ -254,7 +314,7 @@ function Stepper({ t, steps }) {
 function Holder({ t, stages }) {
   const s = stages.find((x) => x.name === t.stage);
   if (t.state === "awaiting_gate" && s) {
-    const what = s.kind === "merge" ? "review the PR and merge" : s.gate ? `approve the ${t.stage}` : `rework limit hit at ${t.stage}`;
+    const what = s.kind === "merge" ? "review the PR and merge" : s.kind === "deliver" ? "review and accept the deliverables" : s.gate ? `approve the ${t.stage}` : `rework limit hit at ${t.stage}`;
     return <div className="holder you">Waiting for <b>you</b> · {what}</div>;
   }
   if (t.state === "awaiting_input") return <div className="holder you">Waiting for <b>you</b> · {s?.label || "agent"} has questions</div>;
@@ -284,14 +344,31 @@ function Card({ t, steps, stages, onOpen, onChanged, project }) {
       {project && <div className="proj-chip">{project}</div>}
       <Stepper t={t} steps={steps} />
       <div className="step-label muted">
-        Step {Math.max(1, steps.indexOf(cur) + 1)}/{steps.length}: {cur?.kind === "gate" ? (cur.stage.kind === "merge" ? cur.label : `Approve ${t.stage}`) : cur?.label}
+        Step {Math.max(1, steps.indexOf(cur) + 1)}/{steps.length}: {cur?.kind === "gate" ? (cur.stage.kind === "merge" || cur.stage.kind === "deliver" ? cur.label : `Approve ${t.stage}`) : cur?.label}
         {t.loops > 0 && <span className="rework"> · ↻ rework {t.loops}</span>}
       </div>
       <Holder t={t} stages={stages} />
       {t.state === "running" && <div className="status"><span className="spinner" /> {t.activity || "starting…"}{t.live_tokens > 0 && <span className="muted"> · {fmtTokens(t.live_tokens)} tokens</span>}</div>}
       {t.attention && t.state === "failed" && <div className="attention failed">{t.attention}</div>}
-      {t.state === "done" && <div className="status ok-text">Merged{t.pr_url && <> · <a href={t.pr_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>PR #{t.pr_number}</a></>}</div>}
+      {t.state === "done" && <div className="status ok-text">{t.pr_url ? "Merged" : "Done"}{t.pr_url && <> · <a href={t.pr_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>PR #{t.pr_number}</a></>}</div>}
       <div className="card-foot muted">{fmtTokens(t.tokens)} tokens · {fmtDur(t.active_ms)}</div>
+    </div>
+  );
+}
+
+function Banner({ tickets, onOpen }) {
+  const needsYou = tickets.filter((t) => t.state === "awaiting_gate" || t.state === "awaiting_input");
+  const running = tickets.filter((t) => t.state === "running").length;
+  return (
+    <div className={`banner ${needsYou.length ? "hot" : ""}`}>
+      {needsYou.length ? (
+        <>
+          <b>{needsYou.length} need{needsYou.length === 1 ? "s" : ""} your attention:</b>
+          {needsYou.map((t) => <button key={t.id} className="chip" onClick={() => onOpen(t.id)}>#{t.id} {t.title} — {t.attention}</button>)}
+        </>
+      ) : (
+        <span>Nothing needs you right now. {running} running.</span>
+      )}
     </div>
   );
 }
@@ -302,28 +379,16 @@ function Board({ tickets, stages, onOpen, onChanged, projectName }) {
     { key: "__backlog", title: "Backlog", hint: "press Start to begin", lane: "backlog" },
     ...steps.filter((s) => s.kind !== "done").map((s) => ({
       key: s.key,
-      title: s.kind === "gate" ? (s.stage.kind === "merge" ? "Merge" : `Approve ${s.stage.name}`) : s.label,
+      title: s.kind === "gate" ? (s.stage.kind === "merge" ? "Merge" : s.stage.kind === "deliver" ? "Accept" : `Approve ${s.stage.name}`) : s.label,
       hint: s.kind === "gate" ? "your decision" : s.stage.label,
       lane: s.kind,
     })),
-    { key: "__done", title: "Done", hint: "merged", lane: "done" },
+    { key: "__done", title: "Done", hint: stages.some((s) => s.kind === "merge") ? "merged" : "accepted", lane: "done" },
     { key: "__failed", title: "Failed / cancelled", hint: "needs a retry", lane: "failed" },
   ];
   const colOf = (t) => (t.state === "failed" || t.state === "cancelled" ? "__failed" : locate(t, steps));
-  const needsYou = tickets.filter((t) => t.state === "awaiting_gate" || t.state === "awaiting_input");
-  const running = tickets.filter((t) => t.state === "running").length;
   return (
     <>
-      <div className={`banner ${needsYou.length ? "hot" : ""}`}>
-        {needsYou.length ? (
-          <>
-            <b>{needsYou.length} need{needsYou.length === 1 ? "s" : ""} your attention:</b>
-            {needsYou.map((t) => <button key={t.id} className="chip" onClick={() => onOpen(t.id)}>#{t.id} {t.title} — {t.attention}</button>)}
-          </>
-        ) : (
-          <span>Nothing needs you right now. {running} running.</span>
-        )}
-      </div>
       <div className="board">
         {cols.map((c) => {
           const items = tickets.filter((t) => colOf(t) === c.key).sort((a, b) => b.id - a.id);
@@ -340,34 +405,44 @@ function Board({ tickets, stages, onOpen, onChanged, projectName }) {
   );
 }
 
-function ProjectForm({ onDone }) {
+function ProjectForm({ workflows, onDone }) {
+  const [wf, setWf] = useState("software");
   const [repo, setRepo] = useState("");
   const [token, setToken] = useState("");
   const [name, setName] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const needsRepo = !!workflows.find((w) => w.name === wf)?.uses_repo;
   const submit = (e) => {
     e.preventDefault();
     setBusy(true); setErr("");
-    api.createProject(name, repo, token)
+    api.createProject(name, repo, token, wf)
       .then((p) => onDone(p))
       .catch((e) => setErr(e.message.replace(/^\{"detail":"(.*)"\}$/, "$1")))
       .finally(() => setBusy(false));
   };
   return (
     <form onSubmit={submit}>
-      <label>GitHub repository</label>
-      <input autoFocus placeholder="owner/name or https://github.com/owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} required />
-      <label>Personal access token (PAT)</label>
-      <input type="password" autoComplete="off" placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} required />
-      <p className="muted small">
-        Use a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> limited to
-        this one repository with <b>Contents</b> and <b>Pull requests</b> set to read &amp; write. It is checked against GitHub now and stored on the server; it is never shown again.
-      </p>
-      <label>Display name <span className="muted">(optional)</span></label>
-      <input placeholder="defaults to the repo name" value={name} onChange={(e) => setName(e.target.value)} />
+      <label>Project type</label>
+      <select value={wf} onChange={(e) => setWf(e.target.value)}>
+        {workflows.map((w) => <option key={w.name} value={w.name}>{w.label}{w.uses_repo ? " (GitHub repository, opens PRs)" : " (no repository, delivers files)"}</option>)}
+      </select>
+      <label>GitHub repository {!needsRepo && <span className="muted">(optional)</span>}</label>
+      <input placeholder="owner/name or https://github.com/owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} required={needsRepo} />
+      {(needsRepo || repo.trim()) && (
+        <>
+          <label>Personal access token (PAT)</label>
+          <input type="password" autoComplete="off" placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} required />
+          <p className="muted small">
+            Use a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> limited to
+            this one repository with <b>Contents</b> and <b>Pull requests</b> set to read &amp; write. It is checked against GitHub now and stored on the server; it is never shown again.
+          </p>
+        </>
+      )}
+      <label>Display name {needsRepo && <span className="muted">(optional)</span>}</label>
+      <input placeholder={needsRepo ? "defaults to the repo name" : "e.g. Market research"} value={name} onChange={(e) => setName(e.target.value)} required={!needsRepo && !repo.trim()} />
       {err && <pre className="error">{err}</pre>}
-      <div className="row"><button className="ok" disabled={busy}>{busy ? "Checking with GitHub…" : "Add project"}</button></div>
+      <div className="row"><button className="ok" disabled={busy}>{busy ? "Checking…" : "Add project"}</button></div>
     </form>
   );
 }
@@ -380,9 +455,9 @@ function ProjectRow({ p, refresh }) {
   return (
     <div className="proj-row">
       <div className="row between">
-        <div><b>{p.name}</b> <span className="muted">· {p.repo} · token {p.token_hint} · {p.tickets} ticket{p.tickets === 1 ? "" : "s"}</span></div>
+        <div><b>{p.name}</b> <span className="muted">· {p.workflow}{p.repo && ` · ${p.repo} · token ${p.token_hint}`} · {p.tickets} ticket{p.tickets === 1 ? "" : "s"}</span></div>
         <div className="row">
-          <button onClick={() => setEdit(!edit)}>Replace token</button>
+          {p.repo && <button onClick={() => setEdit(!edit)}>Replace token</button>}
           <button className="no" disabled={p.tickets > 0} title={p.tickets ? "Has tickets" : ""}
             onClick={() => window.confirm(`Delete project ${p.name}?`) && api.deleteProject(p.id).then(refresh).catch(fail)}>Delete</button>
         </div>
@@ -398,14 +473,14 @@ function ProjectRow({ p, refresh }) {
   );
 }
 
-function ProjectsModal({ projects, refresh, onClose, onCreated }) {
+function ProjectsModal({ projects, workflows, refresh, onClose, onCreated }) {
   return (
     <div className="overlay center" onClick={onClose}>
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <div className="row between"><h2>Projects</h2><button onClick={onClose}>Close</button></div>
         {projects.length > 0 && <div className="proj-list">{projects.map((p) => <ProjectRow key={p.id} p={p} refresh={refresh} />)}</div>}
         <h3>{projects.length ? "Add another project" : "Add your first project"}</h3>
-        <ProjectForm onDone={(p) => { refresh(); onCreated(p); }} />
+        <ProjectForm workflows={workflows} onDone={(p) => { refresh(); onCreated(p); }} />
       </div>
     </div>
   );
@@ -414,7 +489,7 @@ function ProjectsModal({ projects, refresh, onClose, onCreated }) {
 export default function App() {
   const [tickets, refresh] = usePoll(api.tickets, [], 2000);
   const [projects, refreshProjects] = usePoll(api.projects, [], 10000);
-  const [stages] = usePoll(api.workflow, [], 60000);
+  const [workflows] = usePoll(api.workflows, [], 60000);
   const [factory, refreshFactory] = usePoll(api.factory, [], 3000);
   const paused = !!factory?.paused;
   const togglePause = () => api.setPaused(!paused).then(refreshFactory);
@@ -426,6 +501,7 @@ export default function App() {
   const [title, setTitle] = useState("");
   const [desc, setDesc] = useState("");
   const [blockedBy, setBlockedBy] = useState("");
+  const [files, setFiles] = useState([]);
   const [err, setErr] = useState("");
   const projs = projects || [];
   const pickFilter = (v) => { setFilter(v); localStorage.setItem("project", v); };
@@ -435,9 +511,16 @@ export default function App() {
   const submit = (e) => {
     e.preventDefault();
     api.create(Number(pid), title, desc, blockedBy ? Number(blockedBy) : null)
-      .then(() => { setTitle(""); setDesc(""); setBlockedBy(""); setErr(""); setAdding(false); refresh(); })
+      .then(async (t) => {
+        try { for (const f of files) await api.upload(t.id, f); } catch (x) { window.alert(`Ticket #${t.id} was created, but a file failed to upload: ${x.message}`); }
+        setTitle(""); setDesc(""); setBlockedBy(""); setFiles([]); setErr(""); setAdding(false); refresh();
+      })
       .catch((e) => setErr(e.message));
   };
+  // one board per workflow in view, since each has its own stages
+  const shown = filter === "all" ? projs : projs.filter((p) => String(p.id) === filter);
+  const boards = (workflows || []).filter((w) => shown.some((p) => p.workflow === w.name) || visible.some((t) => t.workflow === w.name));
+  const projLabel = (p) => (p.repo ? `${p.name} (${p.repo})` : p.name);
   const projectName = (t) => (filter === "all" && projs.length > 1 ? nameOf(t.project_id) || "no project" : "");
   return (
     <div className="app">
@@ -446,7 +529,7 @@ export default function App() {
         <div className="row">
           <select value={filter} onChange={(e) => pickFilter(e.target.value)}>
             <option value="all">All projects</option>
-            {projs.map((p) => <option key={p.id} value={String(p.id)}>{p.name} ({p.repo})</option>)}
+            {projs.map((p) => <option key={p.id} value={String(p.id)}>{projLabel(p)}</option>)}
           </select>
           <button className={paused ? "ok" : ""} onClick={togglePause} title="Paused: no new agent runs start; running ones finish">
             {paused ? "Resume agents" : "Pause agents"}
@@ -458,15 +541,23 @@ export default function App() {
       {paused && <div className="holder">Agents are paused — no new stages will start. Running stages will finish.</div>}
       {projects && !projs.length ? (
         <div className="empty">
-          <h2>Connect a GitHub project to get started</h2>
-          <p className="muted">Each project is a repository plus a token. Tickets you create run through scope → plan → implement → test → review → QA, then open a PR.</p>
+          <h2>Add a project to get started</h2>
+          <p className="muted">A software project is a GitHub repository plus a token: tickets run through scope → plan → implement → review → test, then open a PR. A general project needs no repository: tickets run through brief → research → produce → review, and you accept the files that come out.</p>
           <button className="ok" onClick={() => setManaging(true)}>Add project</button>
         </div>
       ) : (
-        <Board tickets={visible} stages={stages || []} onOpen={setSel} onChanged={refresh} projectName={projectName} />
+        <>
+          <Banner tickets={visible} onOpen={setSel} />
+          {boards.map((w) => (
+            <div key={w.name}>
+              {boards.length > 1 && <h2 className="wf-title">{w.label}</h2>}
+              <Board tickets={visible.filter((t) => t.workflow === w.name)} stages={w.stages} onOpen={setSel} onChanged={refresh} projectName={projectName} />
+            </div>
+          ))}
+        </>
       )}
       {managing && (
-        <ProjectsModal projects={projs} refresh={refreshProjects} onClose={() => setManaging(false)}
+        <ProjectsModal projects={projs} workflows={workflows || []} refresh={refreshProjects} onClose={() => setManaging(false)}
           onCreated={(p) => { pickFilter(String(p.id)); setManaging(false); }} />
       )}
       {adding && (
@@ -475,7 +566,7 @@ export default function App() {
             <h2>Add to backlog</h2>
             <label>Project</label>
             <select value={pid} onChange={(e) => { setPid(e.target.value); setBlockedBy(""); }}>
-              {projs.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.repo})</option>)}
+              {projs.map((p) => <option key={p.id} value={p.id}>{projLabel(p)}</option>)}
             </select>
             <label>Start after <span className="muted">(optional)</span></label>
             <select value={blockedBy} onChange={(e) => setBlockedBy(e.target.value)}>
@@ -487,6 +578,12 @@ export default function App() {
             <input autoFocus placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} required />
             <label>Description</label>
             <textarea placeholder="Describe the request…" value={desc} onChange={(e) => setDesc(e.target.value)} rows={7} />
+            {(workflows || []).find((w) => w.name === projs.find((p) => String(p.id) === String(pid))?.workflow)?.workspace && (
+              <>
+                <label>Input files <span className="muted">(optional)</span></label>
+                <input type="file" multiple onChange={(e) => setFiles([...e.target.files])} />
+              </>
+            )}
             {err && <pre className="error">{err}</pre>}
             <div className="row"><button className="ok">Add</button><button type="button" onClick={() => setAdding(false)}>Cancel</button></div>
           </form>
@@ -496,7 +593,7 @@ export default function App() {
         <div className="overlay" onClick={() => setSel(null)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
             <button className="close" onClick={() => setSel(null)}>Close</button>
-            <Detail id={sel} key={sel} stages={stages || []} />
+            <Detail id={sel} key={sel} workflows={workflows || []} />
           </div>
         </div>
       )}

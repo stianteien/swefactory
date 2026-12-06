@@ -3,8 +3,15 @@
 #   loop_to: <stage>      if the agent answers "changes_requested", send the ticket back to that stage with its findings
 #   reject_to: <stage>    where a human Reject sends the ticket (default: the same stage)
 #   branch / push         check out the ticket branch / commit + push the agent's changes to it
-#   needs_repo            requires TARGET_REPO + GITHUB_TOKEN in .env
+#   needs_repo            requires the project's repo + token; repo-less workflows only hand them to stages with this
 #   kind: pr | merge      built-in non-agent steps (open the PR / human merge gate)
+#   kind: deliver         human accepts the files the stages produced (see general.yaml)
+#   reports_implementer   the stage's JSON block carries an "implementer" hint, used by roles_by_hint
+#   workspace: true       (top level) stages share files through .factory/out/ (general.yaml)
+#   packages: {pip: [...], npm: [...]}   (top level or per stage) installed before the stage starts
+#   inputs / outputs      globs of workspace files to pull / file names the stage must write
+# One file per project type in this directory; the file name is the workflow name.
+label: Software
 # Keep instructions and artifacts short: later stages re-read them.
 max_ticket_tokens: 5000000
 idle_timeout_seconds: 300         # a worker silent this long is killed as stalled (override per stage; 0 disables)
@@ -33,6 +40,7 @@ stages:
     artifact_file: .factory/plan.md
     gate: true
     needs_repo: true
+    reports_implementer: true
     max_turns: 40
     timeout_seconds: 1200
     instructions: |

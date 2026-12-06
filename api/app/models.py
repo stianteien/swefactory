@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Text, TypeDecorator
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Text, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -23,8 +23,9 @@ class Project(Base):
     __tablename__ = "projects"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]
-    repo: Mapped[str]  # owner/name
-    token: Mapped[str]  # GitHub PAT; never returned by the API
+    repo: Mapped[str | None]  # owner/name; empty for projects whose workflow needs no repository
+    token: Mapped[str | None]  # GitHub PAT; never returned by the API
+    workflow: Mapped[str] = mapped_column(default="software")  # file name (without .yaml) in workflows/
     default_branch: Mapped[str] = mapped_column(default="main")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
@@ -94,6 +95,22 @@ class Gate(Base):
     note: Mapped[str] = mapped_column(Text, default="")  # why the human is being asked (e.g. rework limit hit)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class WorkspaceFile(Base):
+    """One version of a file in a ticket's shared workspace. The newest row per (ticket, path) is current;
+    a `deleted` row removes the file. Older rows are kept as history."""
+    __tablename__ = "workspace_files"
+    __table_args__ = (Index("ix_workspace_ticket_path", "ticket_id", "path"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id"))
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("stage_runs.id"))  # null: uploaded by the ticket owner
+    path: Mapped[str]  # relative to .factory/out/, posix separators
+    key: Mapped[str] = mapped_column(default="")  # object key in the S3 bucket; empty for a deletion
+    sha256: Mapped[str] = mapped_column(default="")
+    size: Mapped[int] = mapped_column(BigInteger, default=0)
+    deleted: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now)
 
 
 class Event(Base):

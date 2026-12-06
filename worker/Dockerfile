@@ -1,7 +1,9 @@
 FROM node:22-bookworm-slim
 
+# pandoc + headless LibreOffice (docx/xlsx/pptx/pdf conversion) with fonts so rendered documents look right
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git python3 curl ca-certificates ripgrep jq \
+ && apt-get install -y --no-install-recommends git python3 python3-pip python3-venv curl ca-certificates ripgrep jq \
+      pandoc libreoffice-writer libreoffice-calc libreoffice-impress fonts-liberation fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code
 
@@ -22,6 +24,13 @@ ENV HOME=/home/node \
     NODE_EXTRA_CA_CERTS=/etc/ssl/extra-ca.pem \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 \
-    DISABLE_TELEMETRY=1
+    DISABLE_TELEMETRY=1 \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+    PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    NPM_CONFIG_PREFIX=/home/node/.npm-global \
+    NODE_PATH=/home/node/.npm-global/lib/node_modules \
+    PATH=/home/node/.local/bin:/home/node/.npm-global/bin:$PATH
 WORKDIR /work
 ENTRYPOINT ["python3", "/opt/worker/run.py"]

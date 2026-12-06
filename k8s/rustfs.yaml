@@ -1,0 +1,52 @@
+# S3-compatible object storage (RustFS) for ticket files. The API is its only client; workers never get credentials.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustfs
+  namespace: swefactory
+spec:
+  selector: {app: rustfs}
+  ports:
+    - {name: s3, port: 9000}
+    - {name: console, port: 9001}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rustfs
+  namespace: swefactory
+spec:
+  serviceName: rustfs
+  replicas: 1
+  selector:
+    matchLabels: {app: rustfs}
+  template:
+    metadata:
+      labels: {app: rustfs}
+    spec:
+      securityContext:
+        fsGroup: 10001          # the image runs as uid/gid 10001 and must be able to write /data
+      containers:
+        - name: rustfs
+          image: rustfs/rustfs:latest
+          env:
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: swefactory-env, key: S3_ACCESS_KEY}}
+            - name: RUSTFS_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: swefactory-env, key: S3_SECRET_KEY}}
+          ports:
+            - containerPort: 9000
+            - containerPort: 9001
+          readinessProbe:
+            httpGet: {path: /health, port: 9000}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 20Gi

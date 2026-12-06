@@ -1,11 +1,14 @@
-"""Offline walk through the whole workflow with a fake GitHub. Run: docker run --rm -v $PWD/api/tests:/t -v $PWD/workflow.yaml:/app/workflow.yaml:ro -e DATABASE_URL=sqlite:// swefactory-api python /t/simulate.py"""
+"""Offline walk through the whole workflow with a fake GitHub. Run: docker run --rm -v $PWD/api/tests:/t -v $PWD/workflows:/app/workflows:ro -e DATABASE_URL=sqlite:// swefactory-api python /t/simulate.py"""
+import os
 import sys
 
-sys.path.insert(0, "/app")
+sys.path.insert(0, os.environ.get("APP_DIR", "/app"))
 from sqlalchemy import select  # noqa: E402
 
 from app import workflow as wf  # noqa: E402
 from app.db import Base, SessionLocal, engine  # noqa: E402
+from app import storage, workspace as ws  # noqa: E402
+storage.set_store(storage.MemoryStore())
 from app.models import Gate, Project, StageRun, Ticket  # noqa: E402
 
 Base.metadata.create_all(engine)
@@ -72,10 +75,79 @@ expect(t.stage == "merge" and t.state == "awaiting_gate" and t.pr_number == 7, "
 gate(t, "approved"); expect(t.state == "done" and merged == [7], "approve merge -> merged, ticket done")
 
 # token cap + missing project
-t2 = Ticket(project_id=proj.id, title="b", description="", tokens=wf.MAX_TOKENS + 1); db.add(t2); db.flush()
+t2 = Ticket(project_id=proj.id, title="b", description="", tokens=wf.WORKFLOWS['software'].max_tokens + 1); db.add(t2); db.flush()
 wf.start_ticket(db, t2); expect(t2.state == "failed" and "Token cap" in t2.error, "token cap fails ticket")
 t3 = Ticket(title="c", description=""); db.add(t3); db.flush(); wf.start_ticket(db, t3)
 expect(t3.state == "failed" and "no project" in t3.error, "ticket without project fails with a clear message")
+
+# general workflow: no repo, files travel through the workspace, human accepts deliverables
+gp = Project(name="g", workflow="general"); db.add(gp); db.flush()
+g1 = Ticket(project_id=gp.id, title="Market note", description="d"); db.add(g1); db.flush()
+wf.start_ticket(db, g1); db.flush()
+expect(g1.branch == "" and runs(g1, "brief", "queued"), "general ticket starts without a branch")
+finish(g1, implementer="analysis"); gate(g1, "approved")
+expect(g1.stage == "research" and g1.state == "running", "brief approved -> research")
+
+
+def write(t, stage_run, files, deleted=()):
+    for p, data in files.items():
+        ws.put(db, t.id, stage_run, p, data)
+    for p in deleted:
+        ws.delete(db, t.id, stage_run, p)
+    db.flush()
+
+
+r = finish(g1)  # research ends (workspace pushed below, as the worker would before reporting)
+write(g1, r, {"research.md": b"# findings", "data/raw.csv": b"a,b\n1,2\n"})
+expect(g1.stage == "produce" and "analytics-reporter" in runs(g1, "produce", "queued")[0].role, "hint 'analysis' picks the analyst role")
+expect([f["path"] for f in ws.listing(db, g1.id)] == ["data/raw.csv", "research.md"], "workspace lists pushed files")
+r = finish(g1)  # produce
+write(g1, r, {"report.md": b"v1", "research.md": b"# findings"}, deleted=["data/raw.csv"])
+expect([f["path"] for f in ws.listing(db, g1.id)] == ["report.md", "research.md"], "deleted file leaves the workspace, unchanged file isn't re-versioned")
+expect(ws.read(db, g1.id, "research.md").run_id != r.id, "unchanged file keeps its original version")
+finish(g1, "changes_requested", artifact="Blocker: report.md - add sources")
+expect(g1.stage == "produce" and g1.loops == 1, "review changes_requested -> produce")
+r = finish(g1); write(g1, r, {"report.md": b"v2"})
+expect(b"".join(ws.stream(ws.read(db, g1.id, "report.md"))) == b"v2", "rework writes a new version of the file")
+finish(g1)
+expect(g1.stage == "deliver" and g1.state == "awaiting_gate", "review done -> deliver gate")
+import zipfile  # noqa: E402
+tmp, _ = ws.bundle(db, g1.id)
+expect(sorted(zipfile.ZipFile(tmp).namelist()) == ["report.md", "research.md"], "bundle holds the current files")
+ws.put(db, g1.id, None, "brief-input.pdf", b"%PDF owner upload"); db.flush()
+expect([f["stage"] for f in ws.listing(db, g1.id) if f["path"] == "brief-input.pdf"] == ["upload"], "owner upload is listed with source 'upload'")
+ws.delete(db, g1.id, None, "brief-input.pdf"); db.flush()
+expect("brief-input.pdf" not in [f["path"] for f in ws.listing(db, g1.id)], "owner can remove an uploaded file")
+gate(g1, "rejected", "tighten it"); expect(g1.stage == "produce" and runs(g1, "produce", "queued")[0].feedback == "tighten it", "reject deliver -> produce with comment")
+r = finish(g1); finish(g1); gate(g1, "approved")
+expect(g1.state == "done", "accept deliverables -> done")
+for bad in ("../x", "/etc/passwd", "", "a/../../b"):
+    try:
+        ws.clean_path(bad); expect(False, f"path {bad!r} rejected")
+    except ws.WorkspaceError:
+        expect(True, f"path {bad!r} rejected")
+try:
+    ws.put(db, g1.id, r, "big", b"x" * (ws.MAX_FILE + 1)); expect(False, "oversized file rejected")
+except ws.WorkspaceError:
+    expect(True, "oversized file rejected")
+gp2 = Project(name="g2", workflow="software"); db.add(gp2); db.flush()
+g2 = Ticket(project_id=gp2.id, title="x", description=""); db.add(g2); db.flush(); wf.start_ticket(db, g2)
+expect(g2.state == "failed" and "needs" in g2.error, "repo workflow on a project without repo fails clearly")
+
+g3 = Ticket(project_id=gp.id, title="to delete", description="", state="backlog"); db.add(g3); db.flush()
+ws.put(db, g3.id, None, "a.txt", b"x"); db.flush(); n = len(storage.store().objects)
+ws.purge(db, g3.id); db.flush()
+expect(not ws.listing(db, g3.id) and len(storage.store().objects) == n - 1, "purge removes a ticket's files and objects")
+
+# packages: workflow-level + stage-level merge, bad entries rejected
+gw = wf.WORKFLOWS["general"]
+merged = wf.Workflow("t", {"stages": [{"name": "a"}], "packages": {"pip": ["pandas"]}}).packages({"packages": {"pip": ["pandas", "numpy"], "npm": ["docx"]}})
+expect(merged == {"pip": ["pandas", "numpy"], "npm": ["docx"]}, f"packages merge without duplicates: {merged}")
+for bad in ({"pip": ["--index-url=http://evil"]}, {"apt": ["x"]}):
+    try:
+        wf.Workflow("t", {"stages": [{"name": "a", "packages": bad}]}); expect(False, f"bad packages {bad} rejected")
+    except ValueError:
+        expect(True, f"bad packages {bad} rejected")
 
 # repo parsing
 from app.github import GitHubError, parse_repo  # noqa: E402

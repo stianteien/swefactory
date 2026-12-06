@@ -7,5 +7,5 @@ data:
   LITELLM_BASE_URL: https://litellm.stianteien.com
   MODEL_DEFAULT: qwen4-35b-a3b
   MODEL_FAST: qwen4-35b-a3b
-  MAX_CONCURRENT_RUNS: "1"
+  MAX_CONCURRENT_RUNS: "6"
   MAX_TICKET_TOKENS: "5000000"
