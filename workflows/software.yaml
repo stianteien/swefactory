@@ -9,6 +9,7 @@
 #   reports_implementer   the stage's JSON block carries an "implementer" hint, used by roles_by_hint
 #   workspace: true       (top level) stages share files through .factory/out/ (general.yaml)
 #   packages: {pip: [...], npm: [...]}   (top level or per stage) installed before the stage starts
+#   search: true          the stage gets web search (SearXNG MCP tools) when SEARXNG_URL is set on the api
 #   inputs / outputs      globs of workspace files to pull / file names the stage must write
 # One file per project type in this directory; the file name is the workflow name.
 label: Software

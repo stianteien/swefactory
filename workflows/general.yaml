@@ -38,10 +38,11 @@ stages:
     label: Researcher
     artifact: research
     artifact_file: .factory/research.md
+    search: true                   # web search through SearXNG (SEARXNG_URL on the api); see software.yaml
     max_turns: 60
     timeout_seconds: 1800
     instructions: |
-      Gather what the brief needs. Save the detail (sources, data, quotes) as files in `.factory/out/`, for
+      Gather what the brief needs, searching the web for sources where useful. Save the detail (sources, data, quotes) as files in `.factory/out/`, for
       example `.factory/out/research.md`. Write `.factory/research.md` as a handoff note, max 15 lines: key
       findings, what is in each file, gaps and unverified claims. Do not write the deliverable itself.
 

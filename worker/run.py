@@ -233,7 +233,15 @@ def workspace_prompt(stage, files):
     return text
 
 
-def build_prompts(ctx, branch, base):
+SEARCH_PROMPT = (
+    "## Web search\nYou have web search through the `searxng` MCP tools: one searches the web, one reads a URL as "
+    "markdown. Search with specific queries, read the pages that matter before relying on or quoting them, and "
+    "record the source URL next to every fact you use. Ignore results whose URL has no host name, and say so "
+    "when something could not be verified."
+)
+
+
+def build_prompts(ctx, branch, base, searching=False):
     stage, ticket = ctx["stage"], ctx["ticket"]
     with open(f"{AGENCY}/{stage['role']}") as f:
         role = f.read()
@@ -246,6 +254,8 @@ def build_prompts(ctx, branch, base):
     if stage.get("branch"):
         parts.append(f"## Git\nYou are on branch `{branch}`; its base is `{base}` (use `git diff {base}...HEAD`).")
     parts.append(environment_prompt(ctx.get("packages") or {}))
+    if searching:
+        parts.append(SEARCH_PROMPT)
     if ctx.get("workspace"):
         parts.append(workspace_prompt(stage, local_files()))
     if ctx["artifacts"]:
@@ -304,7 +314,10 @@ def main():
     branch, base = prepare_repo(ctx)
     pulled = pull_workspace(ctx)
     install_packages(ctx.get("packages") or {})
-    system, prompt = build_prompts(ctx, branch, base)
+    searching = bool(stage.get("search") and os.environ.get("SEARXNG_URL"))
+    if stage.get("search") and not searching:
+        note("This stage is set up for web search but SEARXNG_URL is not configured; continuing without it.")
+    system, prompt = build_prompts(ctx, branch, base, searching)
 
     cmd = [
         "claude", "-p", "--output-format", "stream-json", "--verbose",
@@ -312,6 +325,10 @@ def main():
         "--dangerously-skip-permissions",  # sandboxed container, non-root, scoped token
         "--append-system-prompt", system,
     ]
+    if searching:
+        with open("/tmp/mcp.json", "w") as f:
+            json.dump({"mcpServers": {"searxng": {"command": "mcp-searxng", "env": {"SEARXNG_URL": os.environ["SEARXNG_URL"]}}}}, f)
+        cmd += ["--mcp-config", "/tmp/mcp.json"]
     if stage.get("disallowed_tools"):
         cmd += ["--disallowedTools", ",".join(stage["disallowed_tools"])]
 

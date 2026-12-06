@@ -70,6 +70,8 @@ def tick(runner):
                     # The GitHub token only goes to stages that work on the repo: agents may install third-party packages
                     wants_repo = workflow.of_ticket(db, t).uses_repo or cfg.get("needs_repo")
                     env = {"TARGET_REPO": p.repo, "GITHUB_TOKEN": p.token} if wants_repo and p and p.repo and p.token else {}
+                    if cfg.get("search") and os.environ.get("SEARXNG_URL"):  # stages that may search the web
+                        env["SEARXNG_URL"] = os.environ["SEARXNG_URL"]
                     run.container_id = runner.start(run.id, run.token, cfg.get("timeout_seconds", 1800), env)
                     run.status, run.started_at = "running", now()
                 except Exception as e:  # noqa: BLE001

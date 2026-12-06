@@ -1,0 +1,41 @@
+# SearXNG: the meta search engine behind the agents' web search (stages with `search: true`).
+# Internal only; settings come from ../searxng/settings.yml via the configMapGenerator in kustomization.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: swefactory
+spec:
+  selector: {app: searxng}
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: swefactory
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: searxng}
+  template:
+    metadata:
+      labels: {app: searxng}
+    spec:
+      containers:
+        - name: searxng
+          image: searxng/searxng:latest
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: settings, mountPath: /etc/searxng/settings.yml, subPath: settings.yml, readOnly: true}
+      volumes:
+        - name: settings
+          configMap: {name: swefactory-searxng}

@@ -25,6 +25,13 @@ services:
     ports:
       - "127.0.0.1:9001:9001"   # RustFS web console (optional)
 
+  # Meta search engine the research agents use (stages with `search: true`); internal only.
+  searxng:
+    image: searxng/searxng:latest
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./certs:/usr/local/share/ca-certificates/extra:ro   # corporate CA, if your network inspects TLS
+
   api:
     build:
       context: ./api
@@ -37,6 +44,7 @@ services:
       WORKER_IMAGE: swefactory-worker:latest
       WORKER_NETWORK: swefactory_net
       WORKER_API_URL: http://api:8000
+      SEARXNG_URL: http://searxng:8080
       S3_ENDPOINT: http://rustfs:9000
       S3_BUCKET: swefactory
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-factory}
@@ -50,6 +58,8 @@ services:
       postgres:
         condition: service_healthy
       rustfs:
+        condition: service_started
+      searxng:
         condition: service_started
 
   web:

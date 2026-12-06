@@ -7,6 +7,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code
 
+# MCP server that gives the agent web search through the SearXNG instance (SEARXNG_URL, see run.py)
+RUN npm install -g mcp-searxng
+
 # Corporate/proxy CA certs (drop *.crt into ./certs/ if your network does TLS inspection)
 COPY --from=certs . /usr/local/share/ca-certificates/extra/
 RUN update-ca-certificates \
@@ -25,6 +28,7 @@ ENV HOME=/home/node \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 \
     DISABLE_TELEMETRY=1 \
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
