@@ -110,7 +110,7 @@ data:
         label: Deliver
         reject_to: produce
   software.yaml: |
-    # Stages run in order. Each worker stage runs one Claude Code container with an agency-agents role.
+    # Stages run in order. Each worker stage runs one Qwen Code container with an agency-agents role.
     #   gate: true            pause for human approval after the stage; Reject re-runs it with your comment
     #   loop_to: <stage>      if the agent answers "changes_requested", send the ticket back to that stage with its findings
     #   reject_to: <stage>    where a human Reject sends the ticket (default: the same stage)

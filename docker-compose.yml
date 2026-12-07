@@ -80,10 +80,10 @@ services:
     image: swefactory-worker:latest
     profiles: ["build"]
     environment:
-      ANTHROPIC_BASE_URL: ${LITELLM_BASE_URL}
-      ANTHROPIC_AUTH_TOKEN: ${LITELLM_AUTH_TOKEN}
-      ANTHROPIC_MODEL: ${MODEL_DEFAULT}
-      ANTHROPIC_SMALL_FAST_MODEL: ${MODEL_FAST:-${MODEL_DEFAULT}}
+      OPENAI_BASE_URL: ${LITELLM_BASE_URL}/v1
+      OPENAI_API_KEY: ${LITELLM_AUTH_TOKEN}
+      OPENAI_MODEL: ${MODEL_DEFAULT}
+      MODEL_FAST: ${MODEL_FAST:-${MODEL_DEFAULT}}
 
 volumes:
   pgdata:

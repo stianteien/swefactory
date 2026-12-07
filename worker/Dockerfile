@@ -5,7 +5,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 python3-pip python3-venv curl ca-certificates ripgrep jq \
       pandoc libreoffice-writer libreoffice-calc libreoffice-impress fonts-liberation fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g @anthropic-ai/claude-code
+ && npm install -g @qwen-code/qwen-code
 
 # MCP server that gives the agent web search through the SearXNG instance (SEARXNG_URL, see run.py)
 RUN npm install -g mcp-searxng
@@ -25,11 +25,8 @@ COPY run.py /opt/worker/run.py
 USER node
 ENV HOME=/home/node \
     NODE_EXTRA_CA_CERTS=/etc/ssl/extra-ca.pem \
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-    CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 \
-    CLAUDE_CODE_ATTRIBUTION_HEADER=0 \
-    DISABLE_TELEMETRY=1 \
-    CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 \
+    QWEN_CODE_SUPPRESS_YOLO_WARNING=1 \
+    QWEN_CODE_DISABLE_CRON=1 \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     PIP_CERT=/etc/ssl/certs/ca-certificates.crt \

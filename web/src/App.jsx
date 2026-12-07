@@ -28,7 +28,7 @@ function usePoll(fn, deps, ms = 3000) {
   return [data, () => fn().then(setData)];
 }
 
-// Condense a raw Claude Code stream-json line into something readable
+// Condense a raw agent stream-json line into something readable
 const fmtTokens = (n) => (n || 0).toLocaleString();
 const fmtDur = (ms) => {
   const s = Math.round((ms || 0) / 1000);

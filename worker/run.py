@@ -1,4 +1,4 @@
-"""One-shot worker: runs a single stage with Claude Code and reports back to the API."""
+"""One-shot worker: runs a single stage with Qwen Code and reports back to the API."""
 import fnmatch
 import hashlib
 import json
@@ -308,6 +308,24 @@ def last_json_block(text):
     return out
 
 
+def write_qwen_settings():
+    """Qwen Code user settings: quiet and non-interactive, plus the context window and fast model for this deployment."""
+    fast = os.environ.get("MODEL_FAST")
+    settings = {
+        "general": {"enableAutoUpdate": False},
+        "privacy": {"usageStatisticsEnabled": False},
+        "telemetry": {"enabled": False},
+        "model": {
+            "catalogRefresh": False,
+            "generationConfig": {"contextWindowSize": int(os.environ.get("CONTEXT_WINDOW") or 262144)},
+        },
+        **({"fastModel": fast} if fast else {}),
+    }
+    os.makedirs(os.path.expanduser("~/.qwen"), exist_ok=True)
+    with open(os.path.expanduser("~/.qwen/settings.json"), "w") as f:
+        json.dump(settings, f)
+
+
 def main():
     ctx = call("GET", f"/runs/{RUN_ID}/context")
     stage = ctx["stage"]
@@ -319,10 +337,11 @@ def main():
         note("This stage is set up for web search but SEARXNG_URL is not configured; continuing without it.")
     system, prompt = build_prompts(ctx, branch, base, searching)
 
+    write_qwen_settings()
     cmd = [
-        "claude", "-p", "--output-format", "stream-json", "--verbose",
-        "--max-turns", str(stage.get("max_turns", 30)),
-        "--dangerously-skip-permissions",  # sandboxed container, non-root, scoped token
+        "qwen", "-p", "Carry out the task described on stdin.", "--output-format", "stream-json",
+        "--max-session-turns", str(stage.get("max_turns", 30)),
+        "--yolo",  # sandboxed container, non-root, scoped token
         "--append-system-prompt", system,
     ]
     if searching:
@@ -330,7 +349,7 @@ def main():
             json.dump({"mcpServers": {"searxng": {"command": "mcp-searxng", "env": {"SEARXNG_URL": os.environ["SEARXNG_URL"]}}}}, f)
         cmd += ["--mcp-config", "/tmp/mcp.json"]
     if stage.get("disallowed_tools"):
-        cmd += ["--disallowedTools", ",".join(stage["disallowed_tools"])]
+        cmd += ["--exclude-tools", ",".join(stage["disallowed_tools"])]
 
     # Own process group, so a stalled run can be killed together with whatever tool it is stuck on
     proc = subprocess.Popen(
@@ -387,7 +406,7 @@ def main():
     flush()
 
     if state["stalled"] and result is None:
-        report("failed", f"Stalled: no output from Claude Code for {idle_limit}s (killed). Last event: {state['last_line'][:400]}",
+        report("failed", f"Stalled: no output from Qwen Code for {idle_limit}s (killed). Last event: {state['last_line'][:400]}",
                retryable=True)
 
     u = (result or {}).get("usage") or {}
@@ -395,8 +414,8 @@ def main():
     tokens = sum(int(u.get(k) or 0) for k in (
         "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     if result is None or result.get("is_error"):
-        msg = (result or {}).get("result") or "Claude Code exited without a result (see events)"
-        report("failed", str(msg)[:2000], tokens=tokens, active_ms=active_ms, retryable=result is None or bool(re.search(r"API Error: (5\d\d|429)", str(msg))))
+        msg = (result or {}).get("result") or ((result or {}).get("error") or {}).get("message") or "Qwen Code exited without a result (see events)"
+        report("failed", str(msg)[:2000], tokens=tokens, active_ms=active_ms, retryable=result is None or bool(re.search(r"API Error\D{0,40}(5\d\d|429)", str(msg))))
 
     out = last_json_block(result.get("result", "")) or {"status": "done", "summary": result.get("result", "")[-1500:]}
     status = out.get("status", "done")

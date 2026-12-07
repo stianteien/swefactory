@@ -14,10 +14,10 @@ class DockerRunner:
             "API_URL": os.environ["WORKER_API_URL"],
             "RUN_ID": str(run_id),
             "RUN_TOKEN": token,
-            "ANTHROPIC_BASE_URL": os.environ["LITELLM_BASE_URL"],
-            "ANTHROPIC_AUTH_TOKEN": os.environ["LITELLM_AUTH_TOKEN"],
-            "ANTHROPIC_MODEL": os.environ["MODEL_DEFAULT"],
-            "ANTHROPIC_SMALL_FAST_MODEL": os.environ.get("MODEL_FAST") or os.environ["MODEL_DEFAULT"],
+            "OPENAI_BASE_URL": os.environ["LITELLM_BASE_URL"].rstrip("/") + "/v1",
+            "OPENAI_API_KEY": os.environ["LITELLM_AUTH_TOKEN"],
+            "OPENAI_MODEL": os.environ["MODEL_DEFAULT"],
+            "MODEL_FAST": os.environ.get("MODEL_FAST") or os.environ["MODEL_DEFAULT"],
             **(extra_env or {}),  # TARGET_REPO / GITHUB_TOKEN of the ticket's project
         }
         c = self.client.containers.run(
@@ -73,10 +73,10 @@ class K8sRunner:
             "API_URL": os.environ["WORKER_API_URL"],
             "RUN_ID": str(run_id),
             "RUN_TOKEN": token,
-            "ANTHROPIC_BASE_URL": os.environ["LITELLM_BASE_URL"],
-            "ANTHROPIC_AUTH_TOKEN": os.environ["LITELLM_AUTH_TOKEN"],
-            "ANTHROPIC_MODEL": os.environ["MODEL_DEFAULT"],
-            "ANTHROPIC_SMALL_FAST_MODEL": os.environ.get("MODEL_FAST") or os.environ["MODEL_DEFAULT"],
+            "OPENAI_BASE_URL": os.environ["LITELLM_BASE_URL"].rstrip("/") + "/v1",
+            "OPENAI_API_KEY": os.environ["LITELLM_AUTH_TOKEN"],
+            "OPENAI_MODEL": os.environ["MODEL_DEFAULT"],
+            "MODEL_FAST": os.environ.get("MODEL_FAST") or os.environ["MODEL_DEFAULT"],
             **(extra_env or {}),
         }
         name = f"swefactory-run-{run_id}"
