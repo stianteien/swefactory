@@ -410,9 +410,10 @@ def main():
             report("failed", f"Stage finished but {stage['artifact_file']} was not written", tokens=tokens, active_ms=active_ms)
 
     if status == "done":
-        missing = [o for o in stage.get("outputs") or [] if o not in local_files()]
+        have = list(local_files())
+        missing = [o for o in stage.get("outputs") or [] if not fnmatch.filter(have, o)]  # a name or a glob like deliverables/*
         if missing:
-            report("failed", f"Stage finished but did not write: {', '.join(missing)}", tokens=tokens, active_ms=active_ms)
+            report("failed", f"Stage finished but wrote nothing for: {', '.join(missing)}", tokens=tokens, active_ms=active_ms)
 
     if status != "failed":  # a failed stage leaves the workspace as the next attempt found it
         err = push_workspace(ctx, pulled)

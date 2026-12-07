@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from . import storage
 from .models import StageRun, WorkspaceFile
 
+DELIVERABLES = "deliverables/"  # the final results; everything else in the workspace is working material
 MAX_FILE = 50 * 1024 * 1024  # bytes per file
 MAX_RUN = 200 * 1024 * 1024  # bytes uploaded by one stage run
 
@@ -40,8 +41,20 @@ def listing(db: Session, ticket_id: int) -> list[dict]:
         .where(WorkspaceFile.id.in_(_latest(ticket_id)))
         .order_by(WorkspaceFile.path)
     ).all()
-    return [{"path": r.path, "size": r.size, "sha256": r.sha256, "stage": r.stage or "upload", "updated_at": r.created_at}
+    return [{"path": r.path, "size": r.size, "sha256": r.sha256, "stage": r.stage or "upload", "updated_at": r.created_at,
+             "deliverable": r.path.startswith(DELIVERABLES)}
             for r in rows if not r.deleted]
+
+
+def deliverable_counts(db: Session) -> dict[int, int]:
+    """Number of current deliverable files per ticket, for the board."""
+    latest = select(func.max(WorkspaceFile.id)).group_by(WorkspaceFile.ticket_id, WorkspaceFile.path)
+    rows = db.execute(
+        select(WorkspaceFile.ticket_id, func.count())
+        .where(WorkspaceFile.id.in_(latest), WorkspaceFile.deleted.is_(False), WorkspaceFile.path.like(DELIVERABLES + "%"))
+        .group_by(WorkspaceFile.ticket_id)
+    ).all()
+    return dict(rows)
 
 
 def read(db: Session, ticket_id: int, path: str) -> WorkspaceFile | None:
@@ -85,12 +98,15 @@ def stream(f: WorkspaceFile):
     return storage.store().stream(f.key)
 
 
-def bundle(db: Session, ticket_id: int):
-    """All current files as one zip; returns (file object positioned at 0, size). Caller closes it."""
+def bundle(db: Session, ticket_id: int, prefix: str = ""):
+    """Current files (only those under `prefix`, which is stripped from the names) as one zip.
+    Returns (file object positioned at 0, size). Caller closes it."""
     tmp = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for item in listing(db, ticket_id):
-            with z.open(item["path"], "w") as out:
+            if not item["path"].startswith(prefix):
+                continue
+            with z.open(item["path"][len(prefix):], "w") as out:
                 for chunk in stream(read(db, ticket_id, item["path"])):
                     out.write(chunk)
     size = tmp.tell()

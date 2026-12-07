@@ -76,21 +76,21 @@ function LiveLog({ id }) {
 
 const ART_TITLE = {
   spec: "Scope / spec", plan: "Implementation plan", test: "Test report", review: "Review",
-  brief: "Brief", research: "Research notes", draft: "Draft notes", qa: "QA verdict",
+  brief: "Brief", research: "Research notes", draft: "Draft notes", summary: "Delivery summary", qa: "QA verdict",
 };
 
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 const TEXT_EXT = /\.(md|markdown|txt|csv|tsv|json|ya?ml|html?|xml|log|py|js|ts|sql)$/i;
 const fileUrl = (id, path, inline) => `/api/tickets/${id}/files/download?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`;
 
-function FileRow({ id, f, onRemove }) {
+function FileRow({ id, f, onRemove, label }) {
   const [text, setText] = useState(null);
   const canView = TEXT_EXT.test(f.path) && f.size <= 200000;
   const toggle = () => (text === null ? fetch(fileUrl(id, f.path, true)).then((r) => r.text()).then(setText) : setText(null));
   return (
     <>
       <tr>
-        <td><code>{f.path}</code></td>
+        <td><code>{label || f.path}</code></td>
         <td className="muted">{fmtSize(f.size)} · {f.stage === "upload" ? "uploaded by you" : f.stage}</td>
         <td>
           {canView && <button onClick={toggle}>{text === null ? "View" : "Hide"}</button>} <a href={fileUrl(id, f.path)}>Download</a>
@@ -105,8 +105,11 @@ function FileRow({ id, f, onRemove }) {
 function FilesPanel({ t, refresh }) {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   if (!t.workspace) return null;
   const open = !["done", "cancelled"].includes(t.state);
+  const deliverables = t.files.filter((f) => f.deliverable);
+  const others = t.files.filter((f) => !f.deliverable);
   const pick = async (e) => {
     const files = [...e.target.files];
     e.target.value = "";
@@ -114,20 +117,41 @@ function FilesPanel({ t, refresh }) {
     try { for (const f of files) await api.upload(t.id, f); } catch (x) { setErr(x.message); }
     setBusy(false); refresh();
   };
-  if (!t.files.length && !open) return null;
+  const remove = open ? (p) => api.removeFile(t.id, p).then(refresh).catch((x) => setErr(x.message)) : null;
+  const atGate = t.state === "awaiting_gate" && deliverables.length > 0;
   return (
-    <div className="panel">
-      <div className="doc-head">
-        <h3>Files ({t.files.length})</h3>
-        <span>
-          {open && <label className="upload">{busy ? "Uploading…" : "＋ Upload files"}<input type="file" multiple hidden disabled={busy} onChange={pick} /></label>}
-          {t.files.length > 0 && <> <a href={`/api/tickets/${t.id}/bundle`}>Download all (.zip)</a></>}
-        </span>
+    <>
+      <div className={`panel deliverables ${deliverables.length ? "has" : ""}`}>
+        <div className="doc-head">
+          <h3>{atGate ? "Deliverables to accept" : "Deliverables"} ({deliverables.length})</h3>
+          {deliverables.length > 0 && <a href={`/api/tickets/${t.id}/bundle?scope=deliverables`}>Download deliverables (.zip)</a>}
+        </div>
+        {deliverables.length === 0 && (
+          <p className="muted">The final result files will appear here once the producer has finished. Everything else the agents write is listed under supporting files below.</p>
+        )}
+        {deliverables.length > 0 && (
+          <table><tbody>{deliverables.map((f) => <FileRow key={f.path} id={t.id} f={f} label={f.path.slice("deliverables/".length)} />)}</tbody></table>
+        )}
+        {t.artifacts.summary && (
+          <div className="summary">
+            <h4>Delivery summary</h4>
+            <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{t.artifacts.summary}</ReactMarkdown></div>
+          </div>
+        )}
       </div>
-      {open && !t.files.length && <p className="muted">Upload input files (documents, data) for the agents to work from. Stages that start afterwards see them.</p>}
-      {err && <pre className="error">{err}</pre>}
-      <table><tbody>{t.files.map((f) => <FileRow key={f.path} id={t.id} f={f} onRemove={open ? (p) => api.removeFile(t.id, p).then(refresh).catch((x) => setErr(x.message)) : null} />)}</tbody></table>
-    </div>
+      <div className="panel">
+        <div className="doc-head">
+          <h3 className="clickable" onClick={() => setShowMore(!showMore)}>{showMore ? "▾" : "▸"} Supporting files ({others.length})</h3>
+          <span>
+            {open && <label className="upload">{busy ? "Uploading…" : "＋ Upload files"}<input type="file" multiple hidden disabled={busy} onChange={pick} /></label>}
+            {t.files.length > 0 && <a href={`/api/tickets/${t.id}/bundle`}>Download everything (.zip)</a>}
+          </span>
+        </div>
+        {err && <pre className="error">{err}</pre>}
+        {open && !others.length && <p className="muted">Upload input files (documents, data) for the agents to work from. Stages that start afterwards see them.</p>}
+        {showMore && <table><tbody>{others.map((f) => <FileRow key={f.path} id={t.id} f={f} onRemove={remove} />)}</tbody></table>}
+      </div>
+    </>
   );
 }
 
@@ -187,6 +211,7 @@ function Gate({ t, stages, refresh }) {
     <div className="panel gate">
       <h3>{title}</h3>
       {merge && <PrPanel id={t.id} />}
+      {deliver && <p className="muted">The deliverables and the delivery summary are shown right below. Accepting finishes the ticket.</p>}
       {t.gate.note && <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{t.gate.note}</ReactMarkdown></div>}
       <textarea placeholder="Comment (required when sending back)" value={comment} onChange={(e) => setComment(e.target.value)} />
       {err && <pre className="error">{err}</pre>}
@@ -253,7 +278,7 @@ function Detail({ id, workflows }) {
       {t.state === "awaiting_gate" && t.gate && <Gate t={t} stages={stages} refresh={refresh} />}
       {t.state === "awaiting_input" && waiting && <Input run={waiting} stages={stages} refresh={refresh} />}
       <FilesPanel t={t} refresh={refresh} />
-      {Object.keys(ART_TITLE).filter((k) => t.artifacts[k]).map((k) => (
+      {Object.keys(ART_TITLE).filter((k) => t.artifacts[k] && !(t.workspace && k === "summary")).map((k) => (
         <MarkdownDoc key={k} title={ART_TITLE[k]} text={t.artifacts[k]}
           open={k === Object.keys(ART_TITLE).filter((x) => t.artifacts[x]).pop() || (gateStage && ART_TITLE[k] && stages.find((s) => s.name === gateStage)?.artifact === k)} />
       ))}
@@ -350,6 +375,14 @@ function Card({ t, steps, stages, onOpen, onChanged, project }) {
       <Holder t={t} stages={stages} />
       {t.state === "running" && <div className="status"><span className="spinner" /> {t.activity || "starting…"}{t.live_tokens > 0 && <span className="muted"> · {fmtTokens(t.live_tokens)} tokens</span>}</div>}
       {t.attention && t.state === "failed" && <div className="attention failed">{t.attention}</div>}
+      {t.deliverables > 0 && (
+        <div className="status deliv" onClick={(e) => e.stopPropagation()}>
+          📄 {t.deliverables} deliverable{t.deliverables === 1 ? "" : "s"} ·{" "}
+          {t.state === "awaiting_gate"
+            ? <a href="#open" onClick={(e) => { e.preventDefault(); onOpen(t.id); }}>review</a>
+            : <a href={`/api/tickets/${t.id}/bundle?scope=deliverables`}>download</a>}
+        </div>
+      )}
       {t.state === "done" && <div className="status ok-text">{t.pr_url ? "Merged" : "Done"}{t.pr_url && <> · <a href={t.pr_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>PR #{t.pr_number}</a></>}</div>}
       <div className="card-foot muted">{fmtTokens(t.tokens)} tokens · {fmtDur(t.active_ms)}</div>
     </div>

@@ -7,14 +7,24 @@ Owner is set to `stianteien`.
 kubectl apply -f k8s/namespace.yaml
 cp k8s/secrets.example.yaml k8s/secrets.yaml   # fill in (Postgres, LiteLLM, S3 keys), never commit
 kubectl apply -f k8s/secrets.yaml
-kubectl kustomize --load-restrictor=LoadRestrictionsNone k8s/ | kubectl apply -f -
+kubectl apply -k k8s/
 kubectl -n swefactory port-forward svc/web 8080:80
 ```
 
-Everything else is in this folder. The flag is needed because the workflow definitions are read from the
-repo's `workflows/` directory (shared with docker compose); `kubectl apply -k` alone would refuse to load them.
-Add a new workflow file to `configMapGenerator` in `kustomization.yaml`. Editing a workflow changes the
-ConfigMap's hash name, which restarts the api pod on the next apply.
+Everything else is in this folder, including the ConfigMaps. Two of them are generated copies of files that
+docker compose uses too, so there is one source of truth:
+
+| ConfigMap | Source | Mounted by |
+|---|---|---|
+| `workflows-configmap.yaml` | `workflows/*.yaml` | api |
+| `searxng-configmap.yaml` | `searxng/settings.yml` | searxng |
+
+After editing a source file, run `scripts/gen-k8s-configmaps.sh`, commit the result, apply it again, and restart
+the pods that mount it (ConfigMap changes aren't picked up by running pods):
+`kubectl -n swefactory rollout restart deploy/api deploy/searxng`.
+
+Agents get web search through `searxng.yaml` (stages with `search: true`). Behind a TLS-inspecting proxy its
+searches fail with certificate errors; compose mounts `./certs` for that, k8s has no equivalent mount.
 
 Ticket files live in RustFS (`rustfs.yaml`, 20Gi volume, S3 keys from the `swefactory-env` secret).
 

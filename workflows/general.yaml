@@ -1,6 +1,10 @@
 # General-purpose flow: no repository. Stages hand work over through the workspace (`.factory/out/`):
 # every file a stage leaves there is stored by the API and handed to the next stage.
 # Artifacts (.factory/*.md) stay short handoff notes; the real work product lives in the workspace.
+#
+# OUTCOME of a ticket: the files in `.factory/out/deliverables/` plus a delivery summary (`.factory/summary.md`)
+# that says what was produced and how each acceptance criterion was met. You accept both at the Deliver gate.
+# Everything else in the workspace (your uploads, research files, drafts) is supporting material.
 # See software.yaml for the stage options.
 label: General
 workspace: true
@@ -28,8 +32,10 @@ stages:
     max_turns: 30
     timeout_seconds: 900
     instructions: |
-      Write `.factory/brief.md`, max 25 lines, bullets only: objective, audience, the deliverables (file names
-      in `.factory/out/`), 2-5 testable acceptance criteria, constraints, and anything out of scope.
+      Write `.factory/brief.md`, max 25 lines, bullets only: objective, audience, the deliverables (the final
+      result files, as `deliverables/<name>` paths; usually one, in a format such as .md, .docx or .xlsx),
+      2-5 testable acceptance criteria, constraints, and anything out of scope. Files the ticket owner uploaded
+      are already in `.factory/out/`: read them and treat them as input, not as deliverables.
       Report who should produce the deliverables in the JSON block as `"implementer": "writing"`, `"analysis"`
       or `"documents"`. If the ticket is too ambiguous, return "needs_input" with specific questions.
 
@@ -42,9 +48,10 @@ stages:
     max_turns: 60
     timeout_seconds: 1800
     instructions: |
-      Gather what the brief needs, searching the web for sources where useful. Save the detail (sources, data, quotes) as files in `.factory/out/`, for
-      example `.factory/out/research.md`. Write `.factory/research.md` as a handoff note, max 15 lines: key
-      findings, what is in each file, gaps and unverified claims. Do not write the deliverable itself.
+      Gather what the brief needs, searching the web for sources where useful. Save the detail (sources, data,
+      quotes) as working files in `.factory/out/` (for example `.factory/out/research.md`), not in `deliverables/`.
+      Write `.factory/research.md` as a handoff note, max 15 lines: key findings, what is in each file, gaps and
+      unverified claims. Do not write the deliverable itself.
 
   - name: produce
     role: specialized/specialized-document-generator.md       # default when the brief gives no (or an unknown) hint
@@ -55,13 +62,15 @@ stages:
     label: Producer
     artifact: draft
     artifact_file: .factory/draft.md
+    outputs: ["deliverables/*"]    # the stage fails if it writes no final result
     max_turns: 100
     timeout_seconds: 3600
     instructions: |
-      Produce the deliverables named in `.factory/brief.md` into `.factory/out/`, using the research files
-      there. Revise files in place; delete files that should no longer exist. Fix every item of review feedback
-      given below. Write `.factory/draft.md` as a handoff note, max 10 lines: what each file contains and any
-      assumptions. If only a human can unblock you, return "needs_input".
+      Produce the deliverables named in `.factory/brief.md` and save them in `.factory/out/deliverables/`: that
+      folder is the final result the owner receives, so put only finished files there. Keep research and scratch
+      files elsewhere in `.factory/out/`. Revise files in place; delete files that should no longer exist. Fix
+      every item of review feedback given below. Write `.factory/draft.md` as a handoff note, max 10 lines: what
+      each deliverable contains and any assumptions. If only a human can unblock you, return "needs_input".
 
   - name: review
     role: testing/testing-reality-checker.md
@@ -73,10 +82,24 @@ stages:
     max_turns: 40
     timeout_seconds: 1200
     instructions: |
-      Check the files in `.factory/out/` against the acceptance criteria in `.factory/brief.md`. Do not edit
-      them. Write `.factory/review.md`, max 15 lines: one line per finding as `Blocker|Should-fix: file - fix`.
+      Check the files in `.factory/out/deliverables/` against the acceptance criteria in `.factory/brief.md`
+      (a missing or empty deliverable is a Blocker). Do not edit them. Write `.factory/review.md`, max 15 lines: one line per finding as `Blocker|Should-fix: file - fix`.
       Skip nits. "changes_requested" only for a Blocker or a Should-fix that affects correctness or a missing
       criterion; otherwise "done". On a rework round, only check the earlier findings and the new changes.
+
+  - name: summary
+    role: support/support-executive-summary-generator.md
+    label: Summarizer
+    artifact: summary
+    artifact_file: .factory/summary.md
+    max_turns: 20
+    timeout_seconds: 600
+    instructions: |
+      Write `.factory/summary.md` for the ticket owner, max 30 lines, in this shape: `## Result` (what was
+      produced: one line per file in `.factory/out/deliverables/`, with what it contains), `## Acceptance
+      criteria` (a table: each criterion from `.factory/brief.md`, Met / Partly / Not met, and where in which
+      file), `## Caveats` (assumptions, unverified claims, anything the owner should check). Base it on the
+      deliverables themselves, not only on the notes. Do not edit any file.
 
   - name: deliver
     kind: deliver

@@ -116,3 +116,8 @@ label { display: block; font-size: 12px; font-weight: 600; margin: 8px 0 3px; }
 .wf-title { margin: 18px 20px 0; font-size: 16px; }
 .doc-head a { font-size: 13px; }
 label.upload { cursor: pointer; border: 1px solid #c5cbd6; border-radius: 6px; padding: 3px 10px; margin-right: 10px; font-size: 13px; background: #fff; }
+.panel.deliverables { border: 2px solid #d5dbe6; }
+.panel.deliverables.has { border-color: #2e7d32; background: #f4faf4; }
+.deliverables .summary { margin-top: 12px; border-top: 1px solid #cfe3cf; padding-top: 6px; }
+.deliverables .summary h4 { margin: 6px 0; }
+.status.deliv { margin-top: 6px; font-size: 13px; }

@@ -316,11 +316,13 @@ def attention_for(t: Ticket, db: Session) -> str:
 @app.get("/tickets")
 def list_tickets(db: Session = Depends(get_db)):
     out = []
+    deliverables = workspace.deliverable_counts(db)
     for t in db.scalars(select(Ticket).order_by(Ticket.id.desc())):
         run = db.scalar(select(StageRun).where(StageRun.ticket_id == t.id).order_by(StageRun.id.desc()))
         out.append({
             **ticket_json(t),
             "workflow": workflow.of_ticket(db, t).name,
+            "deliverables": deliverables.get(t.id, 0),
             "blocker": blocker_json(db, t) if t.state in ("backlog", "queued") else None,
             "attention": attention_for(t, db),
             "activity": last_activity(db, t.id) if t.state == "running" else "",
@@ -378,17 +380,20 @@ def download_file(tid: int, path: str, inline: bool = False, db: Session = Depen
 
 
 @app.get("/tickets/{tid}/bundle")
-def download_bundle(tid: int, db: Session = Depends(get_db)):
+def download_bundle(tid: int, scope: str = "all", db: Session = Depends(get_db)):
+    """scope=deliverables: just the final results (without the folder prefix); scope=all: the whole workspace."""
     if not db.get(Ticket, tid):
         raise HTTPException(404)
-    tmp, size = workspace.bundle(db, tid)
+    only = scope == "deliverables"
+    tmp, size = workspace.bundle(db, tid, workspace.DELIVERABLES if only else "")
 
     def chunks():
         with tmp:
             while chunk := tmp.read(1 << 20):
                 yield chunk
     return StreamingResponse(chunks(), media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="ticket-{tid}.zip"', "Content-Length": str(size)})
+                             headers={"Content-Disposition": f'attachment; filename="ticket-{tid}{"-deliverables" if only else ""}.zip"',
+                                      "Content-Length": str(size)})
 
 
 def read_body(request: Request, limit: int) -> bytes:
