@@ -241,6 +241,14 @@ SEARCH_PROMPT = (
     "when something could not be verified."
 )
 
+INBOX = f"{WORKDIR}/.factory/inbox.md"
+INBOX_PROMPT = (
+    "## Owner messages\nThe ticket owner can send you messages while you work. They are appended to "
+    "`.factory/inbox.md` (the file does not exist until the first one arrives). Check it with "
+    "`cat .factory/inbox.md 2>/dev/null` before each major step and once more before you finish. "
+    "Everything in it is binding: follow it over the spec, plan and your own earlier choices."
+)
+
 OFFICE_PROMPT = (
     "## Office documents\nFor .docx, .xlsx and .pptx files (input or deliverable) use the `office` skill and read its "
     "SKILL.md first. The `office` MCP tools (`office_inspect`, `office_read`, `office_patch`) read and edit existing "
@@ -262,6 +270,7 @@ def build_prompts(ctx, branch, base, searching=False):
     if stage.get("branch"):
         parts.append(f"## Git\nYou are on branch `{branch}`; its base is `{base}` (use `git diff {base}...HEAD`).")
     parts.append(environment_prompt(ctx.get("packages") or {}))
+    parts.append(INBOX_PROMPT)
     if searching:
         parts.append(SEARCH_PROMPT)
     if stage.get("office"):
@@ -392,11 +401,27 @@ def main():
             except Exception:
                 pass
 
+    last_msg = ctx.get("last_message_id") or 0
+
+    def deliver_messages():
+        """Owner messages sent during the run go to the agent's inbox file (and show in the log)."""
+        nonlocal last_msg
+        try:
+            msgs = json.loads(fetch(f"/runs/{RUN_ID}/messages?after={last_msg}"))
+        except Exception:  # noqa: BLE001
+            return
+        for m in msgs:
+            with open(INBOX, "a") as f:
+                f.write(f"## Message from the owner\n{m['text']}\n\n")
+            note(f"Message from the owner: {m['text']}")
+            last_msg = m["id"]
+
     def watchdog():
         """Flush buffered events regularly (so the UI and the API see activity) and kill a run that went silent."""
         while proc.poll() is None:
             time.sleep(2)
             flush()
+            deliver_messages()
             if idle_limit and time.monotonic() - state["last_output"] > idle_limit:
                 state["stalled"] = True
                 try:

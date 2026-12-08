@@ -236,7 +236,24 @@ function Input({ run, stages, refresh }) {
   );
 }
 
+function Messages({ t, refresh }) {
+  const [text, setText] = useState("");
+  const [err, setErr] = useState("");
+  const send = () => api.message(t.id, text).then(() => { setText(""); setErr(""); refresh(); }).catch((e) => setErr(e.message));
+  return (
+    <div className="panel">
+      <h3>Messages to the agent</h3>
+      {t.messages.map((m) => <p key={m.id} className="muted">• {m.text}</p>)}
+      <textarea value={text} onChange={(e) => setText(e.target.value)}
+        placeholder={t.state === "running" ? "Sent to the running agent, which checks for messages as it works" : "Included in the next run of this ticket"} />
+      {err && <pre className="error">{err}</pre>}
+      <button disabled={!text.trim()} onClick={send}>Send message</button>
+    </div>
+  );
+}
+
 function Detail({ id, workflows }) {
+  const [retryNote, setRetryNote] = useState("");
   const [t, refresh] = usePoll(() => api.ticket(id), [id], 2000);
   if (!t) return <p>Loading…</p>;
   const stages = stagesFor(workflows, t.workflow);
@@ -272,11 +289,15 @@ function Detail({ id, workflows }) {
             {t.skip_review ? "Code review: skipped" : "Skip code review"}
           </button>
         )}
-        {t.state === "failed" && <button onClick={() => api.retry(t.id).then(refresh)}>Retry</button>}
+        {t.state === "failed" && <button onClick={() => api.retry(t.id, retryNote).then(() => { setRetryNote(""); refresh(); })}>{retryNote.trim() ? "Retry with message" : "Retry"}</button>}
         {["queued", "running", "awaiting_gate", "awaiting_input"].includes(t.state) && <button onClick={() => api.cancel(t.id).then(refresh)}>Cancel</button>}
       </div>
+      {t.state === "failed" && (
+        <textarea value={retryNote} onChange={(e) => setRetryNote(e.target.value)} placeholder="Optional: tell the agent what to do differently, then Retry" />
+      )}
       {t.state === "awaiting_gate" && t.gate && <Gate t={t} stages={stages} refresh={refresh} />}
       {t.state === "awaiting_input" && waiting && <Input run={waiting} stages={stages} refresh={refresh} />}
+      {t.state !== "backlog" && t.state !== "queued" && t.state !== "done" && <Messages t={t} refresh={refresh} />}
       <FilesPanel t={t} refresh={refresh} />
       {Object.keys(ART_TITLE).filter((k) => t.artifacts[k] && !(t.workspace && k === "summary")).map((k) => (
         <MarkdownDoc key={k} title={ART_TITLE[k]} text={t.artifacts[k]}

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from . import github, orchestrator, storage, workflow, workspace
 from .db import SessionLocal, init_db
-from .models import Artifact, Event, Gate, Project, Setting, StageRun, Ticket, is_paused, now
+from .models import Artifact, Event, Gate, Project, Setting, StageRun, Ticket, TicketMessage, is_paused, now
 
 
 @asynccontextmanager
@@ -351,6 +351,8 @@ def get_ticket(tid: int, db: Session = Depends(get_db)):
             for r in runs
         ],
         "artifacts": latest_artifacts(db, tid),
+        "messages": [ser(m, "id", "text", "created_at") for m in
+                     db.scalars(select(TicketMessage).where(TicketMessage.ticket_id == tid).order_by(TicketMessage.id))],
         "gate": ser(gate, "id", "stage", "note") if gate else None,
     })
 
@@ -483,13 +485,34 @@ def answer_run(rid: int, body: Answer, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+class Message(BaseModel):
+    text: str = ""
+
+
 @app.post("/tickets/{tid}/retry")
-def retry_ticket(tid: int, db: Session = Depends(get_db)):
+def retry_ticket(tid: int, body: Message | None = None, db: Session = Depends(get_db)):
     t = db.get(Ticket, tid)
     if not t or t.state not in ("failed", "cancelled"):
         raise HTTPException(409, "Only failed/cancelled tickets can be retried")
+    if body and body.text.strip():
+        db.add(TicketMessage(ticket_id=tid, text=body.text.strip()))  # the retried run sees it as a human decision
     workflow.retry(db, t)
     return ticket_json(t)
+
+
+@app.post("/tickets/{tid}/messages")
+def send_message(tid: int, body: Message, db: Session = Depends(get_db)):
+    t = db.get(Ticket, tid)
+    if not t:
+        raise HTTPException(404)
+    if t.state == "done":
+        raise HTTPException(409, "The ticket is done")
+    if not body.text.strip():
+        raise HTTPException(422, "Message is empty")
+    m = TicketMessage(ticket_id=tid, text=body.text.strip())
+    db.add(m)
+    db.flush()
+    return ser(m, "id", "text", "created_at")
 
 
 @app.post("/tickets/{tid}/cancel")
@@ -551,6 +574,8 @@ def human_decisions(db: Session, ticket_id: int) -> str:
     items += [(r.created_at, r.feedback.strip())
               for r in db.scalars(select(StageRun).where(StageRun.ticket_id == ticket_id))
               if r.feedback.startswith("Questions you asked:")]
+    items += [(m.created_at, f"Message from the owner: {m.text}")
+              for m in db.scalars(select(TicketMessage).where(TicketMessage.ticket_id == ticket_id))]
     return "\n\n".join(text for _, text in sorted(items, key=lambda i: i[0]))
 
 
@@ -572,7 +597,15 @@ def run_context(run: StageRun = Depends(worker_run), db: Session = Depends(get_d
         "artifacts": latest_artifacts(db, t.id),
         "feedback": run.feedback,
         "decisions": human_decisions(db, t.id),
+        "last_message_id": db.scalar(select(func.max(TicketMessage.id)).where(TicketMessage.ticket_id == t.id)) or 0,
     }
+
+
+@app.get("/runs/{rid}/messages")
+def run_messages(after: int = 0, run: StageRun = Depends(worker_run), db: Session = Depends(get_db)):
+    """Owner messages sent while the run is working (the worker polls this)."""
+    return [ser(m, "id", "text") for m in db.scalars(
+        select(TicketMessage).where(TicketMessage.ticket_id == run.ticket_id, TicketMessage.id > after).order_by(TicketMessage.id))]
 
 
 @app.get("/runs/{rid}/workspace")
