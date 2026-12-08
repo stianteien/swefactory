@@ -63,6 +63,7 @@ stages:
     artifact: draft
     artifact_file: .factory/draft.md
     outputs: ["deliverables/*"]    # the stage fails if it writes no final result
+    office: true                   # office skill + MCP tools; the agent must run scripts/check.py on docx/xlsx/pptx
     max_turns: 100
     timeout_seconds: 3600
     instructions: |
@@ -79,11 +80,13 @@ stages:
     artifact_file: .factory/review.md
     loop_to: produce
     reject_to: produce
+    office: true
     max_turns: 40
     timeout_seconds: 1200
     instructions: |
       Check the files in `.factory/out/deliverables/` against the acceptance criteria in `.factory/brief.md`
-      (a missing or empty deliverable is a Blocker). Do not edit them. Write `.factory/review.md`, max 15 lines: one line per finding as `Blocker|Should-fix: file - fix`.
+      (a missing or empty deliverable is a Blocker). Do not edit them. For docx/xlsx/pptx files run the office
+      check (see the office skill) and read the document's content through it: any PROBLEM it reports is a Blocker. Write `.factory/review.md`, max 15 lines: one line per finding as `Blocker|Should-fix: file - fix`.
       Skip nits. "changes_requested" only for a Blocker or a Should-fix that affects correctness or a missing
       criterion; otherwise "done". On a rework round, only check the earlier findings and the new changes.
 

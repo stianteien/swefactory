@@ -3,6 +3,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import shutil
 import re
 import signal
 import subprocess
@@ -240,6 +241,13 @@ SEARCH_PROMPT = (
     "when something could not be verified."
 )
 
+OFFICE_PROMPT = (
+    "## Office documents\nFor .docx, .xlsx and .pptx files (input or deliverable) use the `office` skill and read its "
+    "SKILL.md first. The `office` MCP tools (`office_inspect`, `office_read`, `office_patch`) read and edit existing "
+    "files. Before finishing, run `python3 ~/.qwen/skills/office/scripts/check.py <files>` on every such file you "
+    "wrote or changed and fix every PROBLEM it reports."
+)
+
 
 def build_prompts(ctx, branch, base, searching=False):
     stage, ticket = ctx["stage"], ctx["ticket"]
@@ -256,6 +264,8 @@ def build_prompts(ctx, branch, base, searching=False):
     parts.append(environment_prompt(ctx.get("packages") or {}))
     if searching:
         parts.append(SEARCH_PROMPT)
+    if stage.get("office"):
+        parts.append(OFFICE_PROMPT)
     if ctx.get("workspace"):
         parts.append(workspace_prompt(stage, local_files()))
     if ctx["artifacts"]:
@@ -324,6 +334,7 @@ def write_qwen_settings():
     os.makedirs(os.path.expanduser("~/.qwen"), exist_ok=True)
     with open(os.path.expanduser("~/.qwen/settings.json"), "w") as f:
         json.dump(settings, f)
+    shutil.copytree("/opt/worker/skills", os.path.expanduser("~/.qwen/skills"), dirs_exist_ok=True)  # Qwen Code agent skills
 
 
 def main():
@@ -344,9 +355,14 @@ def main():
         "--yolo",  # sandboxed container, non-root, scoped token
         "--append-system-prompt", system,
     ]
+    mcp = {}
     if searching:
+        mcp["searxng"] = {"command": "mcp-searxng", "env": {"SEARXNG_URL": os.environ["SEARXNG_URL"]}}
+    if stage.get("office"):
+        mcp["office"] = {"command": "office-mcp-server"}
+    if mcp:
         with open("/tmp/mcp.json", "w") as f:
-            json.dump({"mcpServers": {"searxng": {"command": "mcp-searxng", "env": {"SEARXNG_URL": os.environ["SEARXNG_URL"]}}}}, f)
+            json.dump({"mcpServers": mcp}, f)
         cmd += ["--mcp-config", "/tmp/mcp.json"]
     if stage.get("disallowed_tools"):
         cmd += ["--exclude-tools", ",".join(stage["disallowed_tools"])]

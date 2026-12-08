@@ -10,6 +10,7 @@
 #   workspace: true       (top level) stages share files through .factory/out/ (general.yaml)
 #   packages: {pip: [...], npm: [...]}   (top level or per stage) installed before the stage starts
 #   search: true          the stage gets web search (SearXNG MCP tools) when SEARXNG_URL is set on the api
+#   office: true          the stage gets the office skill + MCP tools (read/edit docx, xlsx, pptx) and must run its check
 #   inputs / outputs      globs of workspace files to pull / file names the stage must write
 # One file per project type in this directory; the file name is the workflow name.
 label: Software
